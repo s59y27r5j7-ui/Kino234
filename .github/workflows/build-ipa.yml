@@ -4,12 +4,12 @@ on:
   push:
     branches: [main, master]
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, macos-15-intel, macos-15]
-    runs-on: ${{ matrix.os }}
+    build:
+      strategy:
+        fail-fast: false
+        matrix:
+          os: [macos-26, macos-15-intel, macos-15]
+      runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -20,7 +20,7 @@ jobs:
         run: brew install xcodegen
       - name: Generate project
         run: xcodegen generate
-      - name: Pod install
+          - name: Pod install
         run: pod install
       - name: Build (unsigned)
         run: |
