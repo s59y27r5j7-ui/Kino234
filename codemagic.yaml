@@ -1,0 +1,33 @@
+workflows:
+  ios-unsigned:
+    name: Kino unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Generate icon
+        script: python3 scripts/generate_icon.py AV115/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate project
+        script: xcodegen generate
+      - name: Pod install
+        script: pod install
+      - name: Build unsigned
+        script: |
+          set -o pipefail
+          xcodebuild -workspace MediaPlayer.xcworkspace -scheme MediaPlayer -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log
+      - name: Package IPA
+        script: |
+          APP=$(find build -name '*.app' -path '*Release-iphoneos*' | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+          rm -rf Payload MediaPlayer-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r MediaPlayer-unsigned.ipa Payload
+    artifacts:
+      - MediaPlayer-unsigned.ipa
+      - build.log
