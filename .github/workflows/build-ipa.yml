@@ -5,7 +5,11 @@ on:
     branches: [main, master]
 jobs:
   build:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -33,7 +37,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MediaPlayer-unsigned-ipa
+          name: MediaPlayer-unsigned-ipa-${{ matrix.os }}
           path: MediaPlayer-unsigned.ipa
       - name: Upload build log
         if: failure()
