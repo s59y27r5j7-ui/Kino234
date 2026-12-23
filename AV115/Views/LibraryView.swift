@@ -224,6 +224,11 @@ struct LibraryView: View {
     }
 
     private func recentCardWidth(_ screenWidth: CGFloat) -> CGFloat {
+        // iPad 宽屏继续观看大卡上限放宽到 640，
+        // 不再是手机尺寸贴在左上角。
+        if screenWidth >= 700 {
+            return min(screenWidth * 0.55, 640, screenWidth - 48)
+        }
         let fraction: CGFloat = screenWidth < 600 ? 0.84 : 0.60
         return min(screenWidth * fraction, 480, screenWidth - 32)
     }
@@ -303,7 +308,10 @@ struct LibraryView: View {
         screenWidth: CGFloat,
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
-        let cardWidth = min(max(screenWidth / 4.3, 76), 130)
+        // iPad 宽屏横滑海报放大到 150–185，手机保持原样。
+        let cardWidth = screenWidth >= 700
+            ? min(max(screenWidth / 7.5, 150), 185)
+            : min(max(screenWidth / 4.3, 76), 130)
         return VStack(alignment: .leading, spacing: 12) {
             SectionHeaderLink(title: title, count: entries.count,
                               destination: destination)
@@ -522,6 +530,7 @@ enum EntryGridMoveMode: Equatable {
 /// 非 none 时还可批量移动到未归类文件夹/移出文件夹。
 struct EntryGridView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let title: String
     let entries: [LibraryEntry]
     var moveMode: EntryGridMoveMode = .none
@@ -544,10 +553,12 @@ struct EntryGridView: View {
     @State private var renameSubfolderText = ""
     @State private var deleteSubfolderTarget: UncategorizedFolder?
 
-    // 自适应列数：iPhone 竖屏约 3 列（海报 ~110pt），
-    // 横屏约 6 列、iPad 更多；封面 2:3 比例不变。
-    private let columns = [GridItem(
-        .adaptive(minimum: 110, maximum: 170), spacing: 12)]
+    // 自适应列数：compact 约 3–6 列，iPad regular
+    // 封面更大、列数更多；封面 2:3 比例不变。
+    private var columns: [GridItem] {
+        AppTheme.posterGridColumns(
+            regularWidth: horizontalSizeClass == .regular)
+    }
 
     /// 传入的是进入页面时的快照；按番号映射到 store 最新条目：
     /// 删除后立即从网格消失，详情里改的主封面等更新返回即
@@ -913,8 +924,8 @@ struct EntryGridView: View {
     }
 
     /// 多选底部栏：单行等宽按钮（全选/移动/改主演/
-    /// 删除），计数用小徽标，横竖屏都不换行、不拉伸
-    /// 过宽（内容限宽 700 居中，材质背景满幅）。
+    /// 删除），计数用小徽标，横竖屏都不换行；iPad
+    /// 宽屏内容限 760 居中不拉伸，材质背景满幅。
     /// 由 safeAreaInset 承载，恒在标签栏之上、避开
     /// Home 指示条与横屏侧边安全区。
     private func selectionBar(_ displayed: [LibraryEntry]) -> some View {
@@ -957,7 +968,7 @@ struct EntryGridView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .frame(maxWidth: AppTheme.pageMaxWidth)
+            .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
         .background(.ultraThinMaterial)
@@ -1399,13 +1410,15 @@ struct UncategorizedView: View {
 /// embedded=true 时由外层导航栈承载（媒体库内 push）。
 struct SearchView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     var embedded: Bool = false
     @State private var searchText = ""
 
-    // 自适应列数：iPhone 竖屏约 3 列（海报 ~110pt），
-    // 横屏约 6 列、iPad 更多；封面 2:3 比例不变。
-    private let columns = [GridItem(
-        .adaptive(minimum: 110, maximum: 170), spacing: 12)]
+    // 自适应列数同 EntryGridView，iPad regular 更大封面。
+    private var columns: [GridItem] {
+        AppTheme.posterGridColumns(
+            regularWidth: horizontalSizeClass == .regular)
+    }
 
     private var filtered: [LibraryEntry] {
         let keyword = searchText.trimmingCharacters(in: .whitespaces)
@@ -1827,13 +1840,15 @@ enum CategoryDimension: String, CaseIterable, Identifiable {
 /// 只显示主演女优，点头像进该女优影片页。
 struct ActressGridView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showSearch = false
     @State private var searchText = ""
 
-    // 自适应列数：竖屏约 3 列，横屏/iPad 自动增多，
-    // 头像保持 1:1。
-    private let columns = [GridItem(
-        .adaptive(minimum: 110, maximum: 180), spacing: 14)]
+    // 自适应列数：iPad regular 头像更大，头像保持 1:1。
+    private var columns: [GridItem] {
+        AppTheme.actressGridColumns(
+            regularWidth: horizontalSizeClass == .regular)
+    }
 
     private var groups: [(value: String, entries: [LibraryEntry])] {
         let all = store.actressGroups

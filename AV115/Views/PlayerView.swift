@@ -292,7 +292,9 @@ struct PlayerView: View {
                     // 沉浸显示：不要黑框底，直接描边白字压在
                     // 画面上（多向阴影拼描边，亮画面也看得清）。
                     Text(text)
-                        .font(.system(size: subtitleFontSize(landscape: landscape),
+                        .font(.system(
+                            size: subtitleFontSize(landscape: landscape)
+                                + (size.width >= 900 ? 6 : 0),
                                       weight: .semibold))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)

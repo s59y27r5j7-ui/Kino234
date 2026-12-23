@@ -35,18 +35,33 @@ struct DetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // iPhone 横竖屏全宽（无黑边不拉伸），iPad 限
-            // 900；封面高度按屏高封顶，横屏仍可滚动看全。
+            // 全设备全宽（无黑边不拉伸）。iPad 横屏宽窗
+            // （宽≥900 且宽>高）双栏：左封面+番号标题，
+            // 右信息/播放/文件；竖屏、分屏窄窗、手机
+            // 横屏保持上下堆叠。旋转/分屏拖动只改布局，
+            // 状态与滚动内容不丢。
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    headerSection(
-                        screenWidth: min(geometry.size.width, AppTheme.pageMaxWidth),
-                        maxCoverHeight: max(
-                            geometry.size.height * 0.78, 240))
-                    contentSection
+                if geometry.size.width >= 900,
+                   geometry.size.width > geometry.size.height {
+                    HStack(alignment: .top, spacing: 0) {
+                        headerSection(
+                            screenWidth: geometry.size.width * 0.54,
+                            maxCoverHeight: max(
+                                geometry.size.height * 0.86, 240))
+                        contentSection
+                            .frame(width: geometry.size.width * 0.46)
+                    }
+                    .frame(width: geometry.size.width)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        headerSection(
+                            screenWidth: geometry.size.width,
+                            maxCoverHeight: max(
+                                geometry.size.height * 0.78, 240))
+                        contentSection
+                    }
+                    .frame(width: geometry.size.width)
                 }
-                .frame(width: min(geometry.size.width, AppTheme.pageMaxWidth))
-                .frame(maxWidth: .infinity)
             }
         }
         .toolbar(.hidden, for: .navigationBar)

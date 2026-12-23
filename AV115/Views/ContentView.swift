@@ -674,8 +674,8 @@ struct SettingsView: View {
             .padding(.horizontal, AppTheme.pagePadding)
             .padding(.top, 8)
             .padding(.bottom, 36)
-            // iPhone 横竖屏全宽适配（无黑边），iPad 限
-            // 900 可读宽；背景满幅，第一张卡在状态栏之下。
+            // 全设备全宽适配（iPhone/iPad 横竖屏无黑边）；
+            // 背景满幅，第一张卡在状态栏之下。
             .frame(maxWidth: AppTheme.pageMaxWidth)
             .frame(maxWidth: .infinity)
         }

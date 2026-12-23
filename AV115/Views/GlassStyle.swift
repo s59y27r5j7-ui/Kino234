@@ -22,11 +22,32 @@ enum AppTheme {
     static let folderBlue = Color(red: 0.35, green: 0.68, blue: 1.0)
     static let cornerRadius: CGFloat = 14
     static let cardCornerRadius: CGFloat = 18
-    static let pagePadding: CGFloat = 16
-    /// 内容最大宽度：iPhone（含横屏）全宽适配不留黑边；
-    /// iPad 限 900 可读宽度，背景仍满幅。
-    static var pageMaxWidth: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 900 : .infinity
+    /// 页面边距：iPad 24、iPhone 16（分屏窄窗仍是
+    /// iPad 边距，内容区自适应收缩不溢出）。
+    static var pagePadding: CGFloat {
+        UIDevice.current.userInterfaceIdiom == .pad ? 24 : 16
+    }
+    /// 内容最大宽度：全设备全宽适配不留黑边（含 iPad
+    /// 横屏与分屏）；此前 iPad 限 900 在横屏留出两侧
+    /// 空列被看成黑边，已取消。卡片/行自然拉宽，
+    /// 文字图片不拉伸变形，背景满幅。
+    static var pageMaxWidth: CGFloat { .infinity }
+
+    /// 海报网格列：regular 宽度（iPad 全屏/大分屏）封面
+    /// 更大（150–230），compact（iPhone/小分屏）保持
+    /// 原 110–170；列数由 adaptive 按可用宽自动算，
+    /// 旋转/分屏拖动实时重排，状态不丢。
+    static func posterGridColumns(regularWidth: Bool) -> [GridItem] {
+        [GridItem(.adaptive(minimum: regularWidth ? 150 : 110,
+                            maximum: regularWidth ? 230 : 170),
+                  spacing: regularWidth ? 16 : 12)]
+    }
+
+    /// 女优头像网格列：regular 更大头像，compact 原样。
+    static func actressGridColumns(regularWidth: Bool) -> [GridItem] {
+        [GridItem(.adaptive(minimum: regularWidth ? 150 : 110,
+                            maximum: regularWidth ? 240 : 180),
+                  spacing: regularWidth ? 18 : 14)]
     }
 }
 

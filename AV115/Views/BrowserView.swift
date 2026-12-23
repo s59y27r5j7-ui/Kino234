@@ -225,7 +225,7 @@ struct BrowserView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        // iPhone 横屏全宽，iPad 限 900；背景满幅。
+        // 全设备全宽（含 iPad 横屏/分屏），背景满幅。
         .frame(maxWidth: AppTheme.pageMaxWidth)
         .frame(maxWidth: .infinity)
     }
@@ -435,7 +435,7 @@ struct BrowserView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        // 导入栏内容限宽居中，材质背景满幅（含横屏
+        // 导入栏全宽，材质背景满幅（含横屏
         // 侧边安全区下不露边）。
         .frame(maxWidth: AppTheme.pageMaxWidth)
         .frame(maxWidth: .infinity)

@@ -26,6 +26,7 @@ struct LoginView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var method: LoginMethod = .qrCode
     @State private var showWebLogin = false
     @State private var showJavDBLogin = false
@@ -63,15 +64,24 @@ struct LoginView: View {
     @State private var smsNeedsWeb = false
     @State private var isSMSCoolingDown = false
 
-    /// 横屏（高度紧凑）时二维码缩小，避免顶满屏幕；竖屏/iPad 240。
+    /// 横屏（高度紧凑）二维码 180；iPad regular 280；
+    /// 手机竖屏 240。分屏窄窗按 compact 处理不溢出。
     private var qrSize: CGFloat {
-        verticalSizeClass == .compact ? 180 : 240
+        if verticalSizeClass == .compact { return 180 }
+        return horizontalSizeClass == .regular ? 280 : 240
+    }
+
+    /// 表单限宽：iPad regular 520 居中卡片感，手机
+    /// 横屏 560、竖屏 420；背景满幅同色无黑边。
+    private var formMaxWidth: CGFloat {
+        if verticalSizeClass == .compact { return 560 }
+        return horizontalSizeClass == .regular ? 520 : 420
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                // 内容限宽 420 并居中：横屏/iPad 不拉满整屏；
+                // 表单限宽居中（iPad 520）：不拉满整屏；
                 // ScrollView + 系统安全区保证横屏小高度可滚动、
                 // 刘海侧边不遮挡。旋转不改视图身份，@State 输入不丢。
                 VStack(spacing: 18) {
@@ -103,7 +113,7 @@ struct LoginView: View {
                     Divider()
                     javDBRow
                 }
-                .frame(maxWidth: verticalSizeClass == .compact ? 560 : 420)
+                .frame(maxWidth: formMaxWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
