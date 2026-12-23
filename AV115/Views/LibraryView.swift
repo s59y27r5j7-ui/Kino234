@@ -468,10 +468,11 @@ struct PosterCell: View, Equatable {
 
 // MARK: - 分类列表 / 网格
 
-/// 全部标签页（2.3.7 用户选定 A）：MKV/ISO 置顶 +
-/// 全部类型标签，大胶囊等大网格，名字数量全显示。
-/// 底板纯色跟随系统深浅色（深色纯黑、浅色分组灰），
-/// 标签纯色实底，全页无毛玻璃材质。
+/// 全部标签页（2.3.7 用户选定 A，2.3.8 修正对比度）：
+/// MKV/ISO 置顶 + 全部类型标签，胶囊等大网格，名字
+/// 数量全显示。底板纯色跟随系统深浅色（深色纯黑、
+/// 浅色纯白），标签纯色实底与底板拉开对比，全页
+/// 无毛玻璃材质。
 struct TagListView: View {
     @EnvironmentObject private var store: LibraryStore
     let groups: [(value: String, entries: [LibraryEntry])]
@@ -493,18 +494,23 @@ struct TagListView: View {
                 }
             }
         }
-        .background(AppTheme.groupedBackground.ignoresSafeArea())
+        // 底板用纯白/纯黑（systemBackground），不用分组灰：
+        // 浅色类型胶囊是 systemGray6 浅灰，压在分组灰底上
+        // 会同色隐形（2.3.7 首页白底白胶囊同理）。白底 +
+        // 浅灰胶囊、黑底 + 深灰胶囊，两处边界都清楚。
+        .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .immersiveStatusBar()
     }
 }
 
-/// 标签大胶囊网格（媒体库首页类型区与全部标签页共用）：
+/// 标签胶囊网格（媒体库首页类型区与全部标签页共用）：
 /// 手机竖屏 3 列、横屏 5 列、iPad 6 列，胶囊等宽等高
-/// （高 68、圆角半高），名字+数量居中一行全显示，
+/// （高 52、圆角 26），名字+数量居中一行全显示，
 /// 长名先缩字号（下限 0.75）不截断，数量永不截断。
-/// MKV 蓝、ISO 紫纯色区分，其余纯色实底；全部颜色
-/// 按系统深浅色切换，无毛玻璃。
+/// MKV 蓝、ISO 紫纯色区分；类型胶囊浅色 systemGray6
+/// 浅灰、深色 #2C2C2E，与白/黑底板拉开对比；全部
+/// 颜色按系统深浅色切换，无毛玻璃。
 struct TagCapsuleGrid: View {
     @Environment(\.colorScheme) private var colorScheme
     let formatGroups: [(value: String, entries: [LibraryEntry])]
@@ -520,12 +526,12 @@ struct TagCapsuleGrid: View {
     }
 
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 12),
+        Array(repeating: GridItem(.flexible(), spacing: 10),
               count: columnCount)
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 12) {
+        LazyVGrid(columns: columns, spacing: 10) {
             ForEach(formatGroups, id: \.value) { group in
                 NavigationLink {
                     EntryGridView(title: group.value,
@@ -575,27 +581,30 @@ struct TagCapsuleGrid: View {
                 ? Color(red: 0.82, green: 0.55, blue: 1.0)
                 : Color(red: 0.54, green: 0.27, blue: 0.67)
         case .genre:
+            // 浅色浅灰实底：首页与标签页底板都是纯白，
+            // 白胶囊会隐形只剩文字飘着（2.3.7 实测）。
             background = dark
                 ? Color(red: 0.17, green: 0.17, blue: 0.18)
-                : Color.white
+                : Color(uiColor: .systemGray6)
             foreground = .primary
         }
-        return HStack(spacing: 6) {
+        return HStack(spacing: 5) {
             Text(text)
-                .font(.system(size: 16.5,
+                .font(.system(size: 15,
                               weight: kind == .genre
                                   ? .medium : .bold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text("\(count)")
-                .font(.system(size: 14))
+                .font(.system(size: 13))
                 .foregroundStyle(foreground.opacity(0.72))
                 .lineLimit(1)
                 .fixedSize()
         }
         .foregroundStyle(foreground)
+        .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
-        .frame(height: 68)
+        .frame(height: 52)
         .background(background, in: Capsule())
         .contentShape(Capsule())
     }
@@ -617,6 +626,7 @@ enum EntryGridMoveMode: Equatable {
 struct EntryGridView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let entries: [LibraryEntry]
     var moveMode: EntryGridMoveMode = .none
@@ -999,37 +1009,65 @@ struct EntryGridView: View {
             .hitRect()
     }
 
-    /// 多选底部栏（2.3.7 用户选定 B）：四个独立等宽
-    /// 等高按钮一行——全选/移动/演员归类/删除，按钮间
-    /// 有间隔，各自纯色实底圆角，删除红底红字；文字
-    /// 不换行（缩字号下限 0.8），数量小徽标。所有网格
-    /// 页（含文件夹内）都有移动与演员归类。iPad 宽屏
-    /// 内容限 760 居中，栏底材质满幅跟随系统深浅色。
-    /// 由 safeAreaInset 承载，恒在标签栏之上。
+    /// 多选底部栏（2.3.8 用户选定 C）：形状与底部
+    /// 标签栏一致的悬浮大圆角面板（圆角 30、材质底、
+    /// 细描边、阴影、左右边距），浮在标签栏上方；
+    /// 上行全选/已选数量/取消，下行三个等宽胶囊按钮
+    /// 移动/演员归类/删除（图标+文字，无数量徽标，
+    /// 不切边不换行）。所有网格页（含文件夹内）共用，
+    /// 由 safeAreaInset 承载，内容底部不被面板遮住；
+    /// iPad 宽屏面板限 760 居中。跟随系统深浅色。
     private func selectionBar(_ displayed: [LibraryEntry]) -> some View {
         let allSelected = !displayed.isEmpty
             && selectedCodes.count == displayed.count
-        return VStack(spacing: 0) {
-            Divider()
+        let panelShape = RoundedRectangle(
+            cornerRadius: 30, style: .continuous)
+        return VStack(spacing: 10) {
             HStack(spacing: 8) {
-                selectionButton(
-                    title: allSelected ? "取消全选" : "全选",
-                    systemImage: allSelected
-                        ? "xmark.circle" : "checkmark.circle",
-                    count: nil, disabled: displayed.isEmpty) {
+                Button(allSelected ? "取消全选" : "全选") {
                     selectedCodes = allSelected
                         ? [] : Set(displayed.map { $0.code })
                 }
-                selectionButton(
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 76, alignment: .leading)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+                .disabled(displayed.isEmpty)
+                .opacity(displayed.isEmpty ? 0.45 : 1)
+
+                Spacer(minLength: 0)
+
+                Text("已选 \(selectedCodes.count) 部")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+
+                Spacer(minLength: 0)
+
+                Button("取消") {
+                    withAnimation(AppAnimation.standard) {
+                        exitSelection()
+                    }
+                }
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 76, alignment: .trailing)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .padding(.horizontal, 10)
+
+            HStack(spacing: 8) {
+                selectionPillButton(
                     title: "移动", systemImage: "folder",
-                    count: selectedCodes.count,
                     disabled: selectedCodes.isEmpty) {
                     showMovePicker = true
                 }
-                selectionButton(
+                selectionPillButton(
                     title: "演员归类",
-                    systemImage: "person.crop.circle.badge.checkmark",
-                    count: selectedCodes.count,
+                    systemImage: "person.crop.circle",
                     disabled: selectedCodes.isEmpty) {
                     // 切女优页选演员；本页勾选与多选状态
                     // 保留，取消回来原样，成功凭令牌清勾选。
@@ -1037,59 +1075,60 @@ struct EntryGridView: View {
                         codes: selectedCodes,
                         sourceToken: classifyToken)
                 }
-                selectionButton(
+                selectionPillButton(
                     title: "删除", systemImage: "trash",
-                    count: selectedCodes.count,
                     disabled: selectedCodes.isEmpty || !canDelete,
                     destructive: true) {
                     showDeleteConfirm = true
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
         }
-        .background(.ultraThinMaterial)
+        .padding(12)
+        .frame(maxWidth: 760)
+        .background(.regularMaterial, in: panelShape)
+        .overlay {
+            panelShape.stroke(AppTheme.separator.opacity(0.45),
+                              lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.14), radius: 18, y: 6)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
     }
 
-    private func selectionButton(
-        title: String, systemImage: String, count: Int?,
+    /// 多选栏胶囊按钮：等宽等高（52）、全圆角，图标+
+    /// 文字居中留足边距；纯色实底随系统深浅色切换
+    /// （浅色浅灰、深色 #2C2C2E，删除红 tint）。
+    private func selectionPillButton(
+        title: String, systemImage: String,
         disabled: Bool, destructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(role: destructive ? .destructive : nil,
-               action: action) {
-            HStack(spacing: 4) {
+        let dark = colorScheme == .dark
+        let background: Color = destructive
+            ? (dark
+                ? Color(red: 0.24, green: 0.10, blue: 0.09)
+                : Color(red: 1.0, green: 0.91, blue: 0.91))
+            : (dark
+                ? Color(red: 0.17, green: 0.17, blue: 0.18)
+                : Color(uiColor: .systemGray6))
+        return Button(role: destructive ? .destructive : nil,
+                      action: action) {
+            HStack(spacing: 6) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                 Text(title)
+                    .font(.system(size: 15.5, weight: .semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                if let count {
-                    Text("\(count)")
-                        .font(.system(size: 12, weight: .bold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(
-                            Color.secondary.opacity(0.18)))
-                }
+                    .minimumScaleFactor(0.85)
             }
-            .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(destructive ? Color.red
                              : Color.accentColor)
+            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .background(
-                destructive
-                    ? Color.red.opacity(0.12)
-                    : AppTheme.fillBackground,
-                in: RoundedRectangle(cornerRadius: 14,
-                                     style: .continuous))
-            .contentShape(RoundedRectangle(
-                cornerRadius: 14, style: .continuous))
+            .frame(height: 52)
+            .background(background, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.98))
         .disabled(disabled)
