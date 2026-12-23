@@ -1,30 +1,26 @@
 import SwiftUI
 import UIKit
+import LocalAuthentication
 import UniformTypeIdentifiers
 
 /// 根视图：系统原生 TabView 底部导航——媒体库 / 未归类 /
 /// 女优 / 网盘 / 设置，五标签全显示。搜索不在底部占位
 /// （此前 iOS 26 search role 圆钮 + 五标签挤出「更多」，
 /// 设置被收进更多），改放媒体库页右上角图标钮。
-/// 未登录 115 时显示登录页。深浅色跟随系统，强调色用系统 tint。
+/// 未登录 115 也照常进主界面（本地片库/设置/备份可用），
+/// 登录入口在设置账号区与网盘空状态。深浅色跟随系统。
 struct ContentView: View {
     @EnvironmentObject private var store: LibraryStore
 
     var body: some View {
-        Group {
-            if store.isLoggedIn {
-                tabView
-                    // 重复点击当前标签只返回上一级、不跳回根页：
-                    // 系统默认 re-tap 是 popToRoot，装代理拦截。
-                    .overlay {
-                        TabReselectInstaller()
-                            .frame(width: 0, height: 0)
-                            .allowsHitTesting(false)
-                    }
-            } else {
-                LoginView()
+        tabView
+            // 重复点击当前标签只返回上一级、不跳回根页：
+            // 系统默认 re-tap 是 popToRoot，装代理拦截。
+            .overlay {
+                TabReselectInstaller()
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
             }
-        }
         // 状态栏正常显示（时间/信号/WiFi/电池），
         // Home 指示条自动；仅播放页沉浸隐藏。
         .statusBarHidden(false)
@@ -494,6 +490,11 @@ struct SettingsView: View {
     /// 前面几个点了不弹（真机反馈二次确认没生效）。
     @State private var pendingConfirm: PendingConfirm?
     @State private var showJavDBLogin = false
+    @State private var show115Login = false
+    /// 高危操作验证失败/取消提示。
+    @State private var authMessage: String?
+    /// 设备没设锁屏密码时，待额外确认的高危操作。
+    @State private var noPasscodeConfirm: PendingConfirm?
     @State private var javDBLoggedIn = false
     @State private var javDBUsername: String?
     /// 清理缓存后强制刷新占用数字。
@@ -524,15 +525,27 @@ struct SettingsView: View {
         var message: String {
             switch self {
             case .logout115:
-                return "退出后需重新扫码登录才能浏览网盘与播放；本地影片库、封面与播放进度保留。"
+                return "退出后需重新登录 115 才能浏览网盘与播放，重新登录折腾不好可能触发 115 风控；本地影片库、封面与播放进度保留。确认后还需验证面容或锁屏密码。"
             case .logoutJavDB:
                 return "退出后刮削会全部失败，需重新登录 JavDB 才能刮削；已刮削的影片信息保留。"
             case .clearCache:
-                return "将删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删；之后需重新导入并重新刮削。"
+                return "将删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删；之后需重新导入并重新刮削。确认后还需验证面容或锁屏密码。"
             case .clearCover:
                 return "只删封面图片，影片信息保留；封面下次打开需开 VPN 重新下载。"
             case .clearPlayback:
                 return "将清除全部播放进度与继续观看记录，不影响影片库。"
+            }
+        }
+        /// 退出 115 / 清空本地缓存：二次确认后还要过
+        /// 系统面容/锁屏密码验证（2.3.6）。
+        var requiresDeviceAuth: Bool {
+            self == .logout115 || self == .clearCache
+        }
+        var authReason: String {
+            switch self {
+            case .logout115: return "确认退出 115 登录"
+            case .clearCache: return "确认清空本地缓存"
+            default: return "确认操作"
             }
         }
         var confirmTitle: String {
@@ -541,6 +554,37 @@ struct SettingsView: View {
             case .clearCache: return "清空"
             case .clearCover: return "清理封面缓存"
             case .clearPlayback: return "清理播放缓存"
+            }
+        }
+    }
+
+    /// 高危操作第二道关：系统面容/锁屏密码验证
+    /// （deviceOwnerAuthentication，密码不经过 App）。
+    /// 设备没设锁屏密码时不静默执行，弹额外确认。
+    private func authenticateThenPerform(_ action: PendingConfirm) {
+        let context = LAContext()
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        context.localizedFallbackTitle = "输入锁屏密码"
+        var error: NSError?
+        guard context.canEvaluatePolicy(
+            .deviceOwnerAuthentication, error: &error) else {
+            noPasscodeConfirm = action
+            return
+        }
+        context.evaluatePolicy(
+            .deviceOwnerAuthentication,
+            localizedReason: action.authReason) { success, authError in
+            DispatchQueue.main.async {
+                if success {
+                    perform(action)
+                } else if let laError = authError as? LAError,
+                          laError.code == .userCancel
+                            || laError.code == .systemCancel
+                            || laError.code == .appCancel {
+                    authMessage = "已取消验证，未执行该操作。"
+                } else {
+                    authMessage = "验证未通过，未执行该操作。"
+                }
             }
         }
     }
@@ -582,10 +626,34 @@ struct SettingsView: View {
             Button("取消", role: .cancel) { pendingConfirm = nil }
             Button(action.confirmTitle, role: .destructive) {
                 pendingConfirm = nil
-                perform(action)
+                if action.requiresDeviceAuth {
+                    authenticateThenPerform(action)
+                } else {
+                    perform(action)
+                }
             }
         } message: { action in
             Text(action.message)
+        }
+        .alert("未设置锁屏密码",
+               isPresented: Binding(
+                   get: { noPasscodeConfirm != nil },
+                   set: { if !$0 { noPasscodeConfirm = nil } }),
+               presenting: noPasscodeConfirm) { action in
+            Button("取消", role: .cancel) { noPasscodeConfirm = nil }
+            Button("仍然执行", role: .destructive) {
+                noPasscodeConfirm = nil
+                perform(action)
+            }
+        } message: { _ in
+            Text("这台设备没有设置锁屏密码，无法用密码确认高危操作。建议先在系统设置里设好锁屏密码。确定仍要执行吗？")
+        }
+        .alert("验证", isPresented: Binding(
+            get: { authMessage != nil },
+            set: { if !$0 { authMessage = nil } })) {
+            Button("好", role: .cancel) { authMessage = nil }
+        } message: {
+            Text(authMessage ?? "")
         }
     }
 
@@ -606,10 +674,9 @@ struct SettingsView: View {
             .padding(.horizontal, AppTheme.pagePadding)
             .padding(.top, 8)
             .padding(.bottom, 36)
-            // 横屏/iPad 内容限宽 700 居中，卡片不被拉满
-            // 整屏；竖屏宽度不足 700 时行为不变。第一张
-            // 卡在安全区（状态栏）之下，背景满幅。
-            .frame(maxWidth: 700)
+            // iPhone 横竖屏全宽适配（无黑边），iPad 限
+            // 900 可读宽；背景满幅，第一张卡在状态栏之下。
+            .frame(maxWidth: AppTheme.pageMaxWidth)
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.groupedBackground.ignoresSafeArea())
@@ -668,6 +735,12 @@ struct SettingsView: View {
         } message: {
             Text(backupResultMessage ?? "")
         }
+        .sheet(isPresented: $show115Login) {
+            LoginView()
+                .environmentObject(store)
+                .statusBarHidden(false)
+                .persistentSystemOverlays(.automatic)
+        }
         .sheet(isPresented: $showJavDBLogin) {
             JavDBLoginView {
                 Task { await refreshJavDBState() }
@@ -702,6 +775,13 @@ struct SettingsView: View {
             SettingsRow(icon: "cloud.fill", iconColor: .blue,
                         title: "115 登录状态",
                         value: store.isLoggedIn ? "已登录" : "未登录")
+            if !store.isLoggedIn {
+                SettingsDivider()
+                SettingsButtonRow(icon: "key.fill", iconColor: .blue,
+                                  title: "登录 115 账号") {
+                    show115Login = true
+                }
+            }
             SettingsDivider()
             SettingsRow(
                 icon: "person.crop.circle.fill", iconColor: .green,
@@ -877,15 +957,19 @@ struct SettingsView: View {
     private var dangerCard: some View {
         SettingsGroup(title: "危险操作", icon: "exclamationmark.triangle.fill",
                       iconColor: .red, danger: true,
-                      footer: "退出 115 登录后需重新扫码登录才能浏览网盘与播放，本地影片库、封面与播放进度保留。退出 JavDB 登录后刮削会全部失败，需重新登录才能刮削，已刮削的影片信息保留。清空本地缓存会删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删，之后需重新导入并重新刮削。以上操作都会先弹出二次确认，确认后才执行。") {
-            SettingsButtonRow(
-                icon: "rectangle.portrait.and.arrow.right",
-                iconColor: .red, title: "退出 115 登录",
-                destructive: true) {
-                pendingConfirm = .logout115
+                      footer: "退出 115 登录后需重新扫码登录才能浏览网盘与播放，本地影片库、封面与播放进度保留。退出 JavDB 登录后刮削会全部失败，需重新登录才能刮削，已刮削的影片信息保留。清空本地缓存会删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删，之后需重新导入并重新刮削。退出 115 登录与清空本地缓存会先二次确认，再验证面容或锁屏密码，通过才执行。") {
+            if store.isLoggedIn {
+                SettingsButtonRow(
+                    icon: "rectangle.portrait.and.arrow.right",
+                    iconColor: .red, title: "退出 115 登录",
+                    destructive: true) {
+                    pendingConfirm = .logout115
+                }
+            }
+            if store.isLoggedIn && javDBLoggedIn {
+                SettingsDivider()
             }
             if javDBLoggedIn {
-                SettingsDivider()
                 SettingsButtonRow(
                     icon: "rectangle.portrait.and.arrow.right",
                     iconColor: .red, title: "退出 JavDB 登录",
@@ -893,7 +977,9 @@ struct SettingsView: View {
                     pendingConfirm = .logoutJavDB
                 }
             }
-            SettingsDivider()
+            if store.isLoggedIn || javDBLoggedIn {
+                SettingsDivider()
+            }
             SettingsButtonRow(icon: "trash.fill", iconColor: .red,
                               title: "清空本地缓存", destructive: true) {
                 pendingConfirm = .clearCache
@@ -931,7 +1017,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.3.5" }
+    static var versionText: String { "v2.3.6" }
 }
 
 // MARK: - 设置行组件

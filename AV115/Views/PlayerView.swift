@@ -2941,13 +2941,35 @@ struct PlayerCoverModifier: ViewModifier {
     @Binding var request: PlaybackRequest?
     let store: LibraryStore
     @State private var container: PlayerContainerViewController?
+    @State private var showLoginPrompt = false
+    @State private var showLogin = false
 
     func body(content: Content) -> some View {
-        content.onChange(of: request?.id) { _ in
-            if let playback = request, container == nil {
-                present(playback)
+        content
+            .onChange(of: request?.id) { _ in
+                guard let playback = request, container == nil
+                else { return }
+                // 未登录 115 点播放：不进播放器报错，
+                // 弹提示引导登录（2.3.6）。
+                if store.isLoggedIn {
+                    present(playback)
+                } else {
+                    request = nil
+                    showLoginPrompt = true
+                }
             }
-        }
+            .alert("未登录 115", isPresented: $showLoginPrompt) {
+                Button("取消", role: .cancel) {}
+                Button("登录 115") { showLogin = true }
+            } message: {
+                Text("播放需要先登录 115 网盘。本地媒体库和封面可以先正常浏览。")
+            }
+            .sheet(isPresented: $showLogin) {
+                LoginView()
+                    .environmentObject(store)
+                    .statusBarHidden(false)
+                    .persistentSystemOverlays(.automatic)
+            }
     }
 
     private func present(_ playback: PlaybackRequest) {

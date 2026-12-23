@@ -957,7 +957,7 @@ struct EntryGridView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .frame(maxWidth: 700)
+            .frame(maxWidth: AppTheme.pageMaxWidth)
             .frame(maxWidth: .infinity)
         }
         .background(.ultraThinMaterial)
@@ -1465,7 +1465,7 @@ struct SearchView: View {
                                              style: .continuous))
             .padding(.horizontal, AppTheme.pagePadding)
             .padding(.bottom, 6)
-            .frame(maxWidth: 700)
+            .frame(maxWidth: AppTheme.pageMaxWidth)
             .frame(maxWidth: .infinity)
             ScrollView {
                 if results.isEmpty {
@@ -1971,7 +1971,7 @@ struct ActressGridView: View {
                                          style: .continuous))
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 14)
-        .frame(maxWidth: 700)
+        .frame(maxWidth: AppTheme.pageMaxWidth)
         .frame(maxWidth: .infinity)
     }
 }

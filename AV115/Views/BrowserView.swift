@@ -30,6 +30,7 @@ struct BrowserView: View {
     /// TabView 会预创建各标签页：没真正显示前不加载目录，
     /// 避免启动就发 115 列表请求抢资源拖慢首屏按键。
     @State private var hasAppeared = false
+    @State private var showLogin = false
 
     /// 列表异常：有条目但名字全是 "-"，接口返回结构与预期不符。
     private var listAbnormal: Bool {
@@ -103,7 +104,15 @@ struct BrowserView: View {
                 .accessibilityLabel("更多")
             }
             Group {
-            if isLoading && items.isEmpty {
+            if !store.isLoggedIn {
+                EmptyStateView(
+                    systemImage: "cloud.slash",
+                    title: "未登录 115",
+                    message: "登录后才能浏览网盘、导入和播放。本地媒体库与封面不受影响，可先去媒体库看已导入的影片。",
+                    buttonTitle: "登录 115",
+                    buttonAction: { showLogin = true })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isLoading && items.isEmpty {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("正在加载目录…").foregroundStyle(.secondary)
@@ -127,7 +136,9 @@ struct BrowserView: View {
         .animation(AppAnimation.standard, value: isLoading)
         .animation(AppAnimation.standard,
                    value: items.map { $0.id })
-        .safeAreaInset(edge: .bottom) { importBar }
+        .safeAreaInset(edge: .bottom) {
+            if store.isLoggedIn { importBar }
+        }
         .background(
             // iOS 16 兼容：navigationDestination(item:) 需 iOS 17，
             // 用隐藏 NavigationLink(isActive:) 代替。
@@ -145,6 +156,15 @@ struct BrowserView: View {
             }
             .hidden()
         )
+        .sheet(isPresented: $showLogin) {
+            LoginView()
+                .environmentObject(store)
+                .statusBarHidden(false)
+                .persistentSystemOverlays(.automatic)
+        }
+        .onChange(of: store.isLoggedIn) { loggedIn in
+            if loggedIn { Task { await load() } }
+        }
         .refreshable { await load() }
         .onChange(of: store.entries.count) { _ in
             store.updateFolderImportCount(cid: cid, items: items)
@@ -205,9 +225,8 @@ struct BrowserView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        // 横屏/iPad 列表限宽居中，行不被拉满整屏；
-        // 竖屏不变。背景仍满幅（外层 background）。
-        .frame(maxWidth: 760)
+        // iPhone 横屏全宽，iPad 限 900；背景满幅。
+        .frame(maxWidth: AppTheme.pageMaxWidth)
         .frame(maxWidth: .infinity)
     }
 
@@ -418,7 +437,7 @@ struct BrowserView: View {
         }
         // 导入栏内容限宽居中，材质背景满幅（含横屏
         // 侧边安全区下不露边）。
-        .frame(maxWidth: 760)
+        .frame(maxWidth: AppTheme.pageMaxWidth)
         .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
     }
@@ -455,6 +474,11 @@ struct BrowserView: View {
     }
 
     private func load(retryOnCancel: Bool = true) async {
+        // 未登录不发 115 请求，空状态引导登录（2.3.6）。
+        guard store.isLoggedIn else {
+            isLoading = false
+            return
+        }
         loadGeneration += 1
         let generation = loadGeneration
         isLoading = true

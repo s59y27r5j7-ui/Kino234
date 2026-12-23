@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 主题（跟随系统深浅色，全部语义色）
 
@@ -22,6 +23,11 @@ enum AppTheme {
     static let cornerRadius: CGFloat = 14
     static let cardCornerRadius: CGFloat = 18
     static let pagePadding: CGFloat = 16
+    /// 内容最大宽度：iPhone（含横屏）全宽适配不留黑边；
+    /// iPad 限 900 可读宽度，背景仍满幅。
+    static var pageMaxWidth: CGFloat {
+        UIDevice.current.userInterfaceIdiom == .pad ? 900 : .infinity
+    }
 }
 
 /// 全 App 统一动画：轻微弹性 + 淡入淡出，不做大幅旋转/位移。

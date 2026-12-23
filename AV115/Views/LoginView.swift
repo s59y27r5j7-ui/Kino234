@@ -24,6 +24,7 @@ enum LoginMethod: String, CaseIterable, Identifiable {
 
 struct LoginView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var method: LoginMethod = .qrCode
     @State private var showWebLogin = false
@@ -102,13 +103,24 @@ struct LoginView: View {
                     Divider()
                     javDBRow
                 }
-                .frame(maxWidth: 420)
+                .frame(maxWidth: verticalSizeClass == .compact ? 560 : 420)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
             }
+            .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle("Noir")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            // 登录成功自动关 sheet 回原页面（设置/网盘）；
+            // 扫码轮询 .task 随 sheet 关闭自动取消。
+            .onChange(of: store.isLoggedIn) { loggedIn in
+                if loggedIn { dismiss() }
+            }
             // 只在扫码页跑单条轮询；切方式/终端/刷新才重启，旋转不重启。
             .task(id: "\(method.rawValue)-\(qrRefreshTrigger)-\(appTypeRaw)") {
                 guard method == .qrCode else { return }

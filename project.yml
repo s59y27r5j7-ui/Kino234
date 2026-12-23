@@ -16,8 +16,8 @@ settings:
     # 登录需重新登录（媒体库缓存保留，见 AV115App.LoginReset200）。
     # bundle id 保持 com.av115.app 不变，可覆盖安装旧版不丢数据；
     # Info.plist 的版本字段引用下面两个变量，无需另改。
-    MARKETING_VERSION: "2.3.5"
-    CURRENT_PROJECT_VERSION: "235"
+    MARKETING_VERSION: "2.3.6"
+    CURRENT_PROJECT_VERSION: "236"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   MediaPlayer:
@@ -90,13 +90,14 @@ targets:
                 - kinobackup
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
+        NSFaceIDUsageDescription: 用于确认退出 115 登录、清空本地缓存等高危操作
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.av115.app
-        MARKETING_VERSION: "2.3.5"
-        CURRENT_PROJECT_VERSION: "235"
+        MARKETING_VERSION: "2.3.6"
+        CURRENT_PROJECT_VERSION: "236"
         PRODUCT_NAME: MediaPlayer
         # 模块名避开系统 MediaPlayer 框架（代码有 import MediaPlayer）。
         PRODUCT_MODULE_NAME: MediaLibraryApp

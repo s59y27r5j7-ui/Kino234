@@ -10,6 +10,7 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var playbackRequest: PlaybackRequest?
     @State private var showMatchEdit = false
+    @State private var showCoverPreview = false
     @State private var showDeleteConfirm = false
     @State private var coverErrorMessage: String?
     @State private var isSettingCover = false
@@ -34,18 +35,17 @@ struct DetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // 横屏/iPad 内容限宽 700 居中：封面与正文
-            // 不被拉满整屏；封面高度再按屏高封顶，横屏
-            // 小高度下不占满整屏（仍可滚动看全）。
+            // iPhone 横竖屏全宽（无黑边不拉伸），iPad 限
+            // 900；封面高度按屏高封顶，横屏仍可滚动看全。
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     headerSection(
-                        screenWidth: min(geometry.size.width, 700),
+                        screenWidth: min(geometry.size.width, AppTheme.pageMaxWidth),
                         maxCoverHeight: max(
                             geometry.size.height * 0.78, 240))
                     contentSection
                 }
-                .frame(width: min(geometry.size.width, 700))
+                .frame(width: min(geometry.size.width, AppTheme.pageMaxWidth))
                 .frame(maxWidth: .infinity)
             }
         }
@@ -83,6 +83,15 @@ struct DetailView: View {
             Text(coverErrorMessage ?? "")
         }
         .playerCover(item: $playbackRequest, store: store)
+        .fullScreenCover(isPresented: $showCoverPreview) {
+            CoverPreviewView(
+                code: current.code,
+                urlString: current.coverURL ?? current.posterURL,
+                cacheKey: current.coverURL != nil
+                    ? current.mainCoverCacheKey
+                    : current.posterCacheKey,
+                revision: store.coverRevision)
+        }
         .immersiveStatusBar()
     }
 
@@ -119,6 +128,11 @@ struct DetailView: View {
                     })
                     .frame(width: screenWidth, height: coverHeight)
                     .clipped()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if hasAnyCover { showCoverPreview = true }
+                    }
+                    .accessibilityLabel(hasAnyCover ? "封面，点按放大预览" : "封面")
                 HStack {
                     coverCircleButton(systemImage: "chevron.left") {
                         dismiss()
@@ -972,5 +986,138 @@ struct FlowLayout: Layout {
             x += size.width + spacing
             lineHeight = max(lineHeight, size.height)
         }
+    }
+}
+
+
+/// 封面全屏预览（2.3.6）：黑底 aspect-fit，双指缩放、
+/// 放大后拖动平移、双击 1x/2.5x 切换；未放大时点按、
+/// 下滑或右上 X 关闭。不提供保存到相册（不新增权限）。
+struct CoverPreviewView: View {
+    @Environment(\.dismiss) private var dismiss
+    let code: String
+    let urlString: String?
+    let cacheKey: String?
+    let revision: Int
+
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    /// 下滑关闭的跟随位移（未放大时）。
+    @State private var dismissDrag: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            CachedImageView(
+                code: code,
+                urlString: urlString,
+                cacheKey: cacheKey,
+                mode: .fit,
+                backdrop: .black,
+                maxPixelDimension: 3000,
+                revision: revision)
+                .scaleEffect(scale)
+                .offset(x: offset.width,
+                        y: offset.height + dismissDrag)
+                .gesture(magnifyGesture)
+                .simultaneousGesture(dragGesture)
+                .gesture(tapGestures)
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(.white.opacity(0.18),
+                                        in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .accessibilityLabel("关闭预览")
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+        }
+        .statusBarHidden(true)
+    }
+
+    private var magnifyGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                scale = min(max(lastScale * value, 1), 5)
+            }
+            .onEnded { _ in
+                lastScale = scale
+                if scale <= 1.01 { resetTransform() }
+            }
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                if scale > 1.01 {
+                    offset = clampedOffset(CGSize(
+                        width: lastOffset.width + value.translation.width,
+                        height: lastOffset.height
+                            + value.translation.height))
+                } else if value.translation.height > 0 {
+                    dismissDrag = value.translation.height
+                }
+            }
+            .onEnded { value in
+                if scale > 1.01 {
+                    lastOffset = offset
+                } else if value.translation.height > 110
+                            || value.predictedEndTranslation.height > 220 {
+                    dismiss()
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        dismissDrag = 0
+                    }
+                }
+            }
+    }
+
+    private var tapGestures: some Gesture {
+        TapGesture(count: 2)
+            .exclusively(before: TapGesture(count: 1))
+            .onEnded { result in
+                switch result {
+                case .first:
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        if scale > 1.01 {
+                            resetTransform()
+                        } else {
+                            scale = 2.5
+                            lastScale = 2.5
+                        }
+                    }
+                case .second:
+                    if scale <= 1.01 { dismiss() }
+                }
+            }
+    }
+
+    private func resetTransform() {
+        scale = 1
+        lastScale = 1
+        offset = .zero
+        lastOffset = .zero
+    }
+
+    /// 平移不让图完全拖出屏幕：按缩放粗略限位。
+    private func clampedOffset(_ proposed: CGSize) -> CGSize {
+        let limitX = 220 * scale
+        let limitY = 320 * scale
+        return CGSize(
+            width: min(max(proposed.width, -limitX), limitX),
+            height: min(max(proposed.height, -limitY), limitY))
     }
 }
