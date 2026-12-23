@@ -1005,9 +1005,16 @@ struct FlowLayout: Layout {
 }
 
 
-/// 封面全屏预览（2.3.6）：黑底 aspect-fit，双指缩放、
-/// 放大后拖动平移、双击 1x/2.5x 切换；未放大时点按、
-/// 下滑或右上 X 关闭。不提供保存到相册（不新增权限）。
+/// 封面全屏预览（2.3.6，2.3.7 修手势）：黑底
+/// aspect-fit，双指缩放 1–5x、放大后拖动平移、双击
+/// 1x/2.5x 切换；未放大时点按、下滑或右上 X 关闭，
+/// 放大时点按显隐关闭钮。
+/// 2.3.6 缩放没反应根因：手势挂在 CachedImageView 上，
+/// 而它内部 allowsHitTesting(false)（防封面溢出抢相邻
+/// 格触摸），挂在上面的手势永远收不到触摸。2.3.7 改为
+/// 手势挂全屏透明容器层（contentShape 矩形满幅），
+/// 图片只展示；捏合与拖动 simultaneous 并行识别，
+/// 点按与双击 exclusively 区分。
 struct CoverPreviewView: View {
     @Environment(\.dismiss) private var dismiss
     let code: String
@@ -1021,6 +1028,7 @@ struct CoverPreviewView: View {
     @State private var lastOffset: CGSize = .zero
     /// 下滑关闭的跟随位移（未放大时）。
     @State private var dismissDrag: CGFloat = 0
+    @State private var showChrome = true
 
     var body: some View {
         ZStack {
@@ -1036,29 +1044,39 @@ struct CoverPreviewView: View {
                 .scaleEffect(scale)
                 .offset(x: offset.width,
                         y: offset.height + dismissDrag)
+                .allowsHitTesting(false)
+            // 全屏手势层：图片关了触摸，靠这层收捏合/
+            // 拖动/点按，满幅矩形热区不漏边。
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
                 .gesture(magnifyGesture)
                 .simultaneousGesture(dragGesture)
-                .gesture(tapGestures)
-            VStack {
-                HStack {
-                    Spacer()
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(.white.opacity(0.18),
-                                        in: Circle())
-                            .contentShape(Circle())
+                .simultaneousGesture(tapGestures)
+            if showChrome {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16,
+                                              weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 40, height: 40)
+                                .background(.white.opacity(0.18),
+                                            in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .accessibilityLabel("关闭预览")
                     }
-                    .accessibilityLabel("关闭预览")
+                    Spacer()
                 }
-                Spacer()
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(.opacity)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
         }
         .statusBarHidden(true)
     }
@@ -1109,13 +1127,20 @@ struct CoverPreviewView: View {
                     withAnimation(.easeInOut(duration: 0.25)) {
                         if scale > 1.01 {
                             resetTransform()
+                            showChrome = true
                         } else {
                             scale = 2.5
                             lastScale = 2.5
                         }
                     }
                 case .second:
-                    if scale <= 1.01 { dismiss() }
+                    if scale <= 1.01 {
+                        dismiss()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showChrome.toggle()
+                        }
+                    }
                 }
             }
     }

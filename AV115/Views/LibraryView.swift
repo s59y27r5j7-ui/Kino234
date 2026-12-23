@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 媒体库首页：大标题 + 右上圆钮（排序/刷新/失败），
 /// 最近观看大卡横滑、识别影片横滑海报（评分角标 + 番号标题）、
@@ -42,7 +43,7 @@ struct LibraryView: View {
                                 identifiedSection(
                                     identifiedEntries,
                                     screenWidth: geometry.size.width)
-                                genreSection(groups)
+                                genreSection(groups, screenWidth: geometry.size.width)
                             }
                             .padding(.bottom, 28)
                         }
@@ -358,42 +359,32 @@ struct LibraryView: View {
     // MARK: 类型分类
 
     private func genreSection(
-        _ groups: [(value: String, entries: [LibraryEntry])]
+        _ groups: [(value: String, entries: [LibraryEntry])],
+        screenWidth: CGFloat
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeaderLink(title: "类型分类", count: groups.count) {
                 TagListView(groups: groups)
             }
-            if groups.isEmpty {
+            if groups.isEmpty && store.formatGroups.allSatisfy(
+                { $0.entries.isEmpty }) {
                 Text("暂无类型数据，重新刮削后会按影片类型自动分类。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, AppTheme.pagePadding)
             } else {
-                // 自适应列数：竖屏约 4 列，横屏/iPad 自动
-                // 增多，胶囊不被拉宽。
-                LazyVGrid(
-                    columns: [GridItem(
-                        .adaptive(minimum: 78, maximum: 150),
-                        spacing: 8)],
-                    alignment: .leading, spacing: 8
-                ) {
-                    ForEach(groups.prefix(24), id: \.value) { group in
-                        NavigationLink {
-                            EntryGridView(title: group.value,
-                                          entries: group.entries)
-                        } label: {
-                            MetaCapsule(text: group.value,
-                                        count: group.entries.count,
-                                        compact: true)
-                        }
-                        .buttonStyle(PressScaleButtonStyle())
-                    }
-                }
-                .padding(.horizontal, AppTheme.pagePadding)
+                // 标签大胶囊（2.3.7 用户选定 A）：MKV/ISO
+                // 置顶 + 类型标签，竖屏 3 列等大，名字数量
+                // 全显示；首页共 24 个，全部在「类型分类」页。
+                TagCapsuleGrid(
+                    formatGroups: store.formatGroups,
+                    genreGroups: Array(groups.prefix(22)),
+                    screenWidth: screenWidth)
+                    .padding(.horizontal, AppTheme.pagePadding)
             }
         }
     }
+
 }
 
 // MARK: - 海报卡
@@ -477,41 +468,136 @@ struct PosterCell: View, Equatable {
 
 // MARK: - 分类列表 / 网格
 
-/// 全部类型列表：点一行进该类型影片网格。
+/// 全部标签页（2.3.7 用户选定 A）：MKV/ISO 置顶 +
+/// 全部类型标签，大胶囊等大网格，名字数量全显示。
+/// 底板纯色跟随系统深浅色（深色纯黑、浅色分组灰），
+/// 标签纯色实底，全页无毛玻璃材质。
 struct TagListView: View {
+    @EnvironmentObject private var store: LibraryStore
     let groups: [(value: String, entries: [LibraryEntry])]
 
     var body: some View {
         VStack(spacing: 0) {
             PageTopBar(title: "类型分类",
                        subtitle: "\(groups.count) 个类型")
-            List {
-                ForEach(groups, id: \.value) { group in
-                    NavigationLink {
-                        EntryGridView(title: group.value,
-                                      entries: group.entries)
-                    } label: {
-                        HStack {
-                            Text(group.value)
-                            Spacer()
-                            Text("\(group.entries.count) 部")
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: 44)
-                        .hitRect()
-                    }
-                    .listRowBackground(AppTheme.groupedCard)
+            GeometryReader { geometry in
+                ScrollView {
+                    TagCapsuleGrid(
+                        formatGroups: store.formatGroups,
+                        genreGroups: groups,
+                        screenWidth: geometry.size.width)
+                        .padding(.horizontal,
+                                 AppTheme.pagePadding)
+                        .padding(.top, 8)
+                        .padding(.bottom, 28)
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
         }
         .background(AppTheme.groupedBackground.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .immersiveStatusBar()
+    }
+}
+
+/// 标签大胶囊网格（媒体库首页类型区与全部标签页共用）：
+/// 手机竖屏 3 列、横屏 5 列、iPad 6 列，胶囊等宽等高
+/// （高 68、圆角半高），名字+数量居中一行全显示，
+/// 长名先缩字号（下限 0.75）不截断，数量永不截断。
+/// MKV 蓝、ISO 紫纯色区分，其余纯色实底；全部颜色
+/// 按系统深浅色切换，无毛玻璃。
+struct TagCapsuleGrid: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let formatGroups: [(value: String, entries: [LibraryEntry])]
+    let genreGroups: [(value: String, entries: [LibraryEntry])]
+    let screenWidth: CGFloat
+
+    private var columnCount: Int {
+        if UIDevice.current.userInterfaceIdiom == .pad,
+           screenWidth >= 700 {
+            return 6
+        }
+        return screenWidth >= 600 ? 5 : 3
+    }
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12),
+              count: columnCount)
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(formatGroups, id: \.value) { group in
+                NavigationLink {
+                    EntryGridView(title: group.value,
+                                  entries: group.entries)
+                } label: {
+                    capsule(text: group.value,
+                            count: group.entries.count,
+                            kind: group.value == "MKV"
+                                ? .mkv : .iso)
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
+            ForEach(genreGroups, id: \.value) { group in
+                NavigationLink {
+                    EntryGridView(title: group.value,
+                                  entries: group.entries)
+                } label: {
+                    capsule(text: group.value,
+                            count: group.entries.count,
+                            kind: .genre)
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
+        }
+    }
+
+    private enum Kind { case mkv, iso, genre }
+
+    private func capsule(text: String, count: Int,
+                         kind: Kind) -> some View {
+        let dark = colorScheme == .dark
+        let background: Color
+        let foreground: Color
+        switch kind {
+        case .mkv:
+            background = dark
+                ? Color(red: 0.07, green: 0.23, blue: 0.36)
+                : Color(red: 0.86, green: 0.93, blue: 1.0)
+            foreground = dark
+                ? Color(red: 0.39, green: 0.71, blue: 1.0)
+                : Color(red: 0, green: 0.44, blue: 0.89)
+        case .iso:
+            background = dark
+                ? Color(red: 0.24, green: 0.12, blue: 0.32)
+                : Color(red: 0.94, green: 0.89, blue: 1.0)
+            foreground = dark
+                ? Color(red: 0.82, green: 0.55, blue: 1.0)
+                : Color(red: 0.54, green: 0.27, blue: 0.67)
+        case .genre:
+            background = dark
+                ? Color(red: 0.17, green: 0.17, blue: 0.18)
+                : Color.white
+            foreground = .primary
+        }
+        return HStack(spacing: 6) {
+            Text(text)
+                .font(.system(size: 16.5,
+                              weight: kind == .genre
+                                  ? .medium : .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text("\(count)")
+                .font(.system(size: 14))
+                .foregroundStyle(foreground.opacity(0.72))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .foregroundStyle(foreground)
+        .frame(maxWidth: .infinity)
+        .frame(height: 68)
+        .background(background, in: Capsule())
+        .contentShape(Capsule())
     }
 }
 
@@ -541,8 +627,8 @@ struct EntryGridView: View {
     @State private var showDeleteConfirm = false
     @State private var singleDeleteCode: String?
     @State private var showMovePicker = false
-    @State private var showBatchLeadAlert = false
-    @State private var batchLeadName = ""
+    /// 演员归类来源令牌：完成通知凭它认领本页。
+    @State private var classifyToken = UUID()
     @State private var showCreateFolder = false
     @State private var newFolderName = ""
     @State private var moveMessage: String?
@@ -739,24 +825,14 @@ struct EntryGridView: View {
         } message: {
             Text("只删除媒体库导入记录，不会删除 115 网盘源文件。")
         }
-        .alert("批量修改主演女优", isPresented: $showBatchLeadAlert) {
-            TextField("主演女优名字", text: $batchLeadName)
-            Button("保存并归类") {
-                let changed = store.batchSetLeadActress(
-                    codes: selectedCodes, name: batchLeadName)
-                let name = batchLeadName.trimmingCharacters(
-                    in: .whitespacesAndNewlines)
-                exitSelection()
-                moveMessage = changed > 0
-                    ? "已把 \(changed) 部主演改为「\(name)」，"
-                        + "已自动按该女优归类。"
-                    : "名字为空，未修改。"
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("所选 \(selectedCodes.count) 部统一改主演，"
-                 + "保存后自动按新女优归类；导入备份"
-                 + "不会覆盖手动主演。")
+        .onChange(of: store.classificationCompletion) { completion in
+            // 本页发起的归类完成：清勾选退多选并提示；
+            // 其他网格页不认领。取消归类不走这里，勾选保留。
+            guard let completion,
+                  completion.token == classifyToken else { return }
+            exitSelection()
+            moveMessage = completion.message
+            store.classificationCompletion = nil
         }
         .background(movePickerDialog)
         .playerCover(item: $playbackRequest, store: store)
@@ -923,11 +999,13 @@ struct EntryGridView: View {
             .hitRect()
     }
 
-    /// 多选底部栏：单行等宽按钮（全选/移动/改主演/
-    /// 删除），计数用小徽标，横竖屏都不换行；iPad
-    /// 宽屏内容限 760 居中不拉伸，材质背景满幅。
-    /// 由 safeAreaInset 承载，恒在标签栏之上、避开
-    /// Home 指示条与横屏侧边安全区。
+    /// 多选底部栏（2.3.7 用户选定 B）：四个独立等宽
+    /// 等高按钮一行——全选/移动/演员归类/删除，按钮间
+    /// 有间隔，各自纯色实底圆角，删除红底红字；文字
+    /// 不换行（缩字号下限 0.8），数量小徽标。所有网格
+    /// 页（含文件夹内）都有移动与演员归类。iPad 宽屏
+    /// 内容限 760 居中，栏底材质满幅跟随系统深浅色。
+    /// 由 safeAreaInset 承载，恒在标签栏之上。
     private func selectionBar(_ displayed: [LibraryEntry]) -> some View {
         let allSelected = !displayed.isEmpty
             && selectedCodes.count == displayed.count
@@ -942,21 +1020,22 @@ struct EntryGridView: View {
                     selectedCodes = allSelected
                         ? [] : Set(displayed.map { $0.code })
                 }
-                if moveMode != .none {
-                    selectionButton(
-                        title: "移动", systemImage: "folder",
-                        count: selectedCodes.count,
-                        disabled: selectedCodes.isEmpty) {
-                        showMovePicker = true
-                    }
+                selectionButton(
+                    title: "移动", systemImage: "folder",
+                    count: selectedCodes.count,
+                    disabled: selectedCodes.isEmpty) {
+                    showMovePicker = true
                 }
                 selectionButton(
-                    title: "改主演",
+                    title: "演员归类",
                     systemImage: "person.crop.circle.badge.checkmark",
                     count: selectedCodes.count,
                     disabled: selectedCodes.isEmpty) {
-                    batchLeadName = ""
-                    showBatchLeadAlert = true
+                    // 切女优页选演员；本页勾选与多选状态
+                    // 保留，取消回来原样，成功凭令牌清勾选。
+                    store.beginClassification(
+                        codes: selectedCodes,
+                        sourceToken: classifyToken)
                 }
                 selectionButton(
                     title: "删除", systemImage: "trash",
@@ -967,7 +1046,7 @@ struct EntryGridView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
@@ -991,6 +1070,7 @@ struct EntryGridView: View {
                     Text("\(count)")
                         .font(.system(size: 12, weight: .bold))
                         .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(
@@ -998,10 +1078,20 @@ struct EntryGridView: View {
                 }
             }
             .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(destructive ? Color.red
+                             : Color.accentColor)
             .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .contentShape(Rectangle())
+            .frame(height: 48)
+            .background(
+                destructive
+                    ? Color.red.opacity(0.12)
+                    : AppTheme.fillBackground,
+                in: RoundedRectangle(cornerRadius: 14,
+                                     style: .continuous))
+            .contentShape(RoundedRectangle(
+                cornerRadius: 14, style: .continuous))
         }
+        .buttonStyle(PressScaleButtonStyle(scale: 0.98))
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
     }
@@ -1429,6 +1519,8 @@ struct SearchView: View {
                 || entry.displayTitle.localizedCaseInsensitiveContains(keyword)
                 || (entry.effectiveLeadActress?
                     .localizedCaseInsensitiveContains(keyword) ?? false)
+                || (entry.effectiveCategoryActress?
+                    .localizedCaseInsensitiveContains(keyword) ?? false)
                 || (entry.metadata?.tags.contains {
                     $0.localizedCaseInsensitiveContains(keyword)
                 } ?? false)
@@ -1815,7 +1907,7 @@ enum CategoryDimension: String, CaseIterable, Identifiable {
     var systemImage: String { "person.crop.rectangle" }
 
     func values(for entry: LibraryEntry) -> [String] {
-        entry.effectiveLeadActress.map { [$0] } ?? []
+        entry.effectiveCategoryActress.map { [$0] } ?? []
     }
 
     /// 主演女优 -> 影片，按数量降序。
@@ -1843,6 +1935,8 @@ struct ActressGridView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showSearch = false
     @State private var searchText = ""
+    /// 归类模式点选的目标演员（待弹窗确认改名与否）。
+    @State private var classifyTarget: String?
 
     // 自适应列数：iPad regular 头像更大，头像保持 1:1。
     private var columns: [GridItem] {
@@ -1863,6 +1957,9 @@ struct ActressGridView: View {
         let actressGroups = groups
         return VStack(alignment: .leading, spacing: 0) {
             header
+            if let pending = store.pendingClassification {
+                classificationBanner(count: pending.codes.count)
+            }
             if store.isRefreshingActressInfo {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -1889,13 +1986,27 @@ struct ActressGridView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 22) {
                         ForEach(actressGroups, id: \.value) { group in
-                            NavigationLink {
-                                CategoryEntriesView(dimension: .actress,
-                                                    value: group.value)
-                            } label: {
-                                actressCell(group)
+                            if store.pendingClassification != nil {
+                                // 归类模式：点演员是选归类目标，
+                                // 不进该女优影片页。
+                                Button {
+                                    classifyTarget = group.value
+                                } label: {
+                                    actressCell(group)
+                                }
+                                .buttonStyle(
+                                    PressScaleButtonStyle(scale: 0.97))
+                            } else {
+                                NavigationLink {
+                                    CategoryEntriesView(
+                                        dimension: .actress,
+                                        value: group.value)
+                                } label: {
+                                    actressCell(group)
+                                }
+                                .buttonStyle(
+                                    PressScaleButtonStyle(scale: 0.97))
                             }
-                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
                         }
                     }
                     .padding(.horizontal, AppTheme.pagePadding)
@@ -1912,6 +2023,64 @@ struct ActressGridView: View {
         .immersiveStatusBar()
     }
 
+    /// 归类模式顶部横幅：已选数量 + 取消（回来源页，
+    /// 勾选保留）。搜索照常可用，点演员弹改名确认。
+    private func classificationBanner(count: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.crop.circle.badge.checkmark")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text("已选 \(count) 部，点一个演员归类到她名下")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 8)
+            Button("取消") {
+                classifyTarget = nil
+                store.cancelClassification()
+            }
+            .font(.system(size: 15, weight: .semibold))
+            .frame(minWidth: 44, minHeight: 44)
+            .hitRect()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(AppTheme.fillBackground,
+                    in: RoundedRectangle(cornerRadius: 16,
+                                         style: .continuous))
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 12)
+        .confirmationDialog(
+            "归类到「\(classifyTarget ?? "")」？",
+            isPresented: Binding(
+                get: { classifyTarget != nil },
+                set: { if !$0 { classifyTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("归类并改名为「\(classifyTarget ?? "")」") {
+                if let target = classifyTarget {
+                    classifyTarget = nil
+                    store.completeClassification(
+                        actress: target, renameLead: true)
+                }
+            }
+            Button("只归类不改名") {
+                if let target = classifyTarget {
+                    classifyTarget = nil
+                    store.completeClassification(
+                        actress: target, renameLead: false)
+                }
+            }
+            Button("取消", role: .cancel) {
+                // 只关弹窗，留在选演员模式。
+                classifyTarget = nil
+            }
+        } message: {
+            Text("所选 \(store.pendingClassification?.codes.count ?? 0) 部将归到该演员名下，并从原来的未归类/文件夹移出；115 源文件不动。改名会把详情主演名也改成该演员，只归类则保留原主演名。")
+        }
+    }
+
     private func actressCell(
         _ group: (value: String, entries: [LibraryEntry])
     ) -> some View {
@@ -1922,8 +2091,17 @@ struct ActressGridView: View {
                     ActressAvatarView(
                         name: group.value,
                         avatarURL: group.entries
-                            .compactMap { $0.metadata?.leadActressAvatarURL }
-                            .first { !$0.isEmpty })
+                            .first {
+                                $0.effectiveLeadActress == group.value
+                                    && !($0.metadata?
+                                        .leadActressAvatarURL ?? "")
+                                        .isEmpty
+                            }?.metadata?.leadActressAvatarURL
+                            ?? group.entries
+                                .compactMap {
+                                    $0.metadata?.leadActressAvatarURL
+                                }
+                                .first { !$0.isEmpty })
                 }
                 .clipped()
                 .cornerRadius(12)

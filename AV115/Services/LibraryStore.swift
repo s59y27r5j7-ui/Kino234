@@ -96,6 +96,9 @@ final class LibraryStore: ObservableObject {
          value: [(entry: LibraryEntry, progress: PlaybackProgress)])?
     private var cachedGenreGroups:
         (version: Int, value: [(value: String, entries: [LibraryEntry])])?
+    private var cachedFormatGroups:
+        (version: Int,
+         value: [(value: String, entries: [LibraryEntry])])?
     private var cachedActressGroups:
         (version: Int, value: [(value: String, entries: [LibraryEntry])])?
     private var cachedImportedCIDs: (version: Int, value: Set<String>)?
@@ -298,17 +301,120 @@ final class LibraryStore: ObservableObject {
         return true
     }
 
-    /// 批量修改主演女优名：保存后自动按新女优归类
-    /// （女优页/分类即时更新），返回实际修改部数。
+    // MARK: - 演员归类（2.3.7，取代批量改主演）
+
+    /// 开始演员归类：记下所选与来源，切到女优标签选演员。
+    /// 来源页勾选状态保留在该页本地，取消回来原样。
+    func beginClassification(codes: Set<String>,
+                             sourceToken: UUID) {
+        guard !codes.isEmpty else { return }
+        pendingClassification = PendingClassification(
+            codes: codes, sourceTab: selectedTab,
+            sourceToken: sourceToken)
+        selectedTab = 1
+    }
+
+    /// 取消归类：回来源标签，勾选不动。
+    func cancelClassification() {
+        guard let pending = pendingClassification else { return }
+        pendingClassification = nil
+        selectedTab = pending.sourceTab
+    }
+
+    /// 女优页点选演员并确认后完成归类：真同步落盘，
+    /// 回来源标签并通知来源页清勾选+提示。
+    func completeClassification(actress: String,
+                                renameLead: Bool) {
+        guard let pending = pendingClassification else { return }
+        let changed = classifyEntries(
+            codes: pending.codes, toActress: actress,
+            renameLead: renameLead)
+        pendingClassification = nil
+        classificationCompletion = ClassificationCompletion(
+            token: pending.sourceToken,
+            message: changed > 0
+                ? "已归类 \(changed) 部到「\(actress)」。"
+                : "没有可归类的影片，未做改动。")
+        selectedTab = pending.sourceTab
+    }
+
+    /// 把所选条目手动归类到目标演员名下（真同步）：
+    /// 写 manualCategoryActress、清未归类文件夹标记，
+    /// 女优分组/未归类/文件夹计数随派生缓存即时同步；
+    /// 条目恒识别恒可见（见 LibraryEntry），重新扫描
+    /// 原地合并、重刮只换元数据，都不覆盖归类字段，
+    /// 不会弹回未归类。115 源文件不动。
+    /// renameLead=true 时主演名一并改（manualLeadActress
+    /// 与名单第一位同步）；false 时详情主演名保持原样，
+    /// 只有分类归属变。返回实际归类部数。
     @discardableResult
-    func batchSetLeadActress(codes: Set<String>,
-                             name: String) -> Int {
+    func classifyEntries(codes: Set<String>,
+                         toActress rawName: String,
+                         renameLead: Bool) -> Int {
+        let name = rawName.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !codes.isEmpty else { return 0 }
         var changed = 0
-        for code in codes where setLeadActress(code: code, name: name) {
+        for index in entries.indices
+        where codes.contains(entries[index].code) {
+            entries[index].manualCategoryActress = name
+            entries[index].manualCategoryUpdatedAt = Date()
+            entries[index].uncategorizedFolderID = nil
+            if entries[index].metadata == nil {
+                let entry = entries[index]
+                let cover = entry.files
+                    .compactMap { $0.thumbURL }
+                    .first { !$0.isEmpty }
+                entries[index].metadata = MovieMetadata(
+                    code: entry.code,
+                    title: entry.files.first.map {
+                        Self.filenameTitle(for: $0)
+                    } ?? entry.code,
+                    coverURL: cover, thumbURL: nil,
+                    actresses: renameLead ? [name] : [],
+                    releaseDate: nil, duration: nil,
+                    maker: nil, series: nil, tags: [],
+                    rating: nil, detailURL: nil,
+                    scrapedAt: Date(), source: "手动归类",
+                    coverReferer: nil,
+                    leadActressAvatarURL: nil,
+                    actressInfoVersion: 1)
+            }
+            entries[index].state = .success
+            if renameLead {
+                _ = setLeadActress(
+                    code: entries[index].code, name: name)
+            }
             changed += 1
         }
-        if changed > 0 { saveCache() }
+        if changed > 0 {
+            entriesVersion += 1
+            objectWillChange.send()
+            saveCache()
+        }
         return changed
+    }
+
+    /// 格式分组（标签页置顶 MKV / ISO，2.3.7）：只认
+    /// 这两种扩展名（大小写不敏感），按可见条目任一
+    /// 文件命中计数，与类型分组同一口径。恒返回两组
+    /// （数量可为 0），顺序 MKV 在前、ISO 在后。
+    var formatGroups: [(value: String, entries: [LibraryEntry])] {
+        if let cached = cachedFormatGroups,
+           cached.version == entriesVersion {
+            return cached.value
+        }
+        var mkv: [LibraryEntry] = []
+        var iso: [LibraryEntry] = []
+        for entry in visibleEntries {
+            let exts = Set(entry.files.map { $0.fileExtension })
+            if exts.contains("mkv") { mkv.append(entry) }
+            if exts.contains("iso") { iso.append(entry) }
+        }
+        let value = [(value: "MKV", entries: mkv),
+                     (value: "ISO", entries: iso)]
+        cachedFormatGroups = (entriesVersion, value)
+        return value
     }
 
     /// 刮削到双/多女主时排队等用户选主演员；
@@ -364,6 +470,12 @@ final class LibraryStore: ObservableObject {
     @Published var progressText: String = ""
     @Published var errorMessage: String?
     @Published var selectedTab: Int = 0
+    /// 演员归类进行中（2.3.7）：非 nil 时女优页进入
+    /// 选演员模式（横幅+点演员不跳转）。
+    @Published var pendingClassification: PendingClassification?
+    /// 演员归类完成通知，来源多选页凭令牌认领后清除。
+    @Published var classificationCompletion:
+        ClassificationCompletion?
 
     private var workTask: Task<Void, Never>?
 
@@ -660,7 +772,10 @@ final class LibraryStore: ObservableObject {
         }
         var grouped: [String: [LibraryEntry]] = [:]
         for entry in visibleEntries {
-            if let lead = entry.effectiveLeadActress, !lead.isEmpty {
+            // 按分类归属分组：手动归类的归目标演员
+            // （只归类不改名时主演名仍是原名，分类跟目标走）。
+            if let lead = entry.effectiveCategoryActress,
+               !lead.isEmpty {
                 grouped[lead, default: []].append(entry)
             }
         }
@@ -2857,6 +2972,16 @@ final class LibraryStore: ObservableObject {
             if entries[existingIndex].uncategorizedFolderID == nil {
                 entries[existingIndex].uncategorizedFolderID =
                     sourceEntry?.uncategorizedFolderID
+            }
+            // 手动归类跟随合并保留：已有条目没归类而来源
+            // 条目归过类时带过来，并移出未归类文件夹。
+            if entries[existingIndex].manualCategoryActress == nil,
+               let category = sourceEntry?.manualCategoryActress {
+                entries[existingIndex].manualCategoryActress =
+                    category
+                entries[existingIndex].manualCategoryUpdatedAt =
+                    sourceEntry?.manualCategoryUpdatedAt
+                entries[existingIndex].uncategorizedFolderID = nil
             }
             if let sourceCode {
                 entries.removeAll { $0.code == sourceCode }

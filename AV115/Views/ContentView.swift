@@ -9,11 +9,34 @@ import UniformTypeIdentifiers
 /// 设置被收进更多），改放媒体库页右上角图标钮。
 /// 未登录 115 也照常进主界面（本地片库/设置/备份可用），
 /// 登录入口在设置账号区与网盘空状态。深浅色跟随系统。
+/// 隐私与安全开关的 UserDefaults 键（2.3.7）：
+/// App 上锁默认关，四个操作验证默认开。
+enum PrivacyKeys {
+    static let appLock = "privacy.appLockEnabled"
+    static let verifyClearCover = "privacy.verifyClearCover"
+    static let verifyClearPlayback = "privacy.verifyClearPlayback"
+    static let verifyLogout115 = "privacy.verifyLogout115"
+    static let verifyClearCache = "privacy.verifyClearCache"
+}
+
 struct ContentView: View {
     @EnvironmentObject private var store: LibraryStore
+    /// 冷启动上锁状态：只在进程首次创建时按开关初始化。
+    /// 有后台活动（切 App/回桌面/锁屏解锁）进程不重建，
+    /// 本状态不变、切回不重验；手动上划划掉后台后重开
+    /// 是新进程，才重新上锁。后台不遮界面、不监听
+    /// scenePhase 重锁（用户明确要求）。
+    @State private var isLocked =
+        UserDefaults.standard.bool(forKey: PrivacyKeys.appLock)
 
     var body: some View {
-        tabView
+        Group {
+            if isLocked {
+                AppLockView { isLocked = false }
+            } else {
+                tabView
+            }
+        }
             // 重复点击当前标签只返回上一级、不跳回根页：
             // 系统默认 re-tap 是 popToRoot，装代理拦截。
             .overlay {
@@ -39,7 +62,7 @@ struct ContentView: View {
         // 双/多女主选主演员：队列逐个弹，选定按所选归类，
         // 跳过暂用第一位且不再重复弹（2.3.4）。
         .sheet(item: Binding(
-            get: { store.pendingLeadChoices.first },
+            get: { isLocked ? nil : store.pendingLeadChoices.first },
             set: { _ in }
         )) { choice in
             LeadActressChoiceView(choice: choice)
@@ -114,6 +137,104 @@ struct ContentView: View {
                         Label("设置", systemImage: "gearshape")
                     }
                     .tag(3)
+            }
+        }
+    }
+}
+
+/// App 上锁页（2.3.7）：只在冷启动（划掉后台重开）
+/// 出现，内容完全不渲染；面容/锁屏密码验证通过才进。
+/// 跟随系统深浅色。出现后自动弹一次验证（等开屏动画
+/// 过去），失败停在本页可点「解锁」重试，系统弹窗自带
+/// 锁屏密码入口，密码不经过 App。
+struct AppLockView: View {
+    let onUnlock: () -> Void
+    @State private var message: String?
+    @State private var isAuthenticating = false
+    @State private var noPasscode = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image("SplashIcon")
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 88, height: 88)
+                .clipShape(RoundedRectangle(cornerRadius: 20,
+                                            style: .continuous))
+            Text("Noir")
+                .font(.system(size: 30, weight: .bold,
+                              design: .rounded))
+                .foregroundStyle(.primary)
+            Label("已上锁", systemImage: "lock.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(message
+                 ?? "验证面容或锁屏密码打开")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button {
+                authenticate()
+            } label: {
+                Text(isAuthenticating ? "验证中…" : "解锁")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(maxWidth: 240)
+                    .frame(height: 50)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isAuthenticating)
+            if noPasscode {
+                // 开锁后用户又删了系统锁屏密码时验证无从
+                // 进行：给一条明路，避免永久锁死在门外。
+                Button("设备未设锁屏密码，直接进入") {
+                    onUnlock()
+                }
+                .font(.footnote)
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.background.ignoresSafeArea())
+        .task {
+            // 等冷启动开屏动画（约 0.9s）淡出再弹验证，
+            // 避免系统弹窗压在开屏层下。
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            authenticate()
+        }
+    }
+
+    private func authenticate() {
+        guard !isAuthenticating else { return }
+        let context = LAContext()
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        context.localizedFallbackTitle = "输入锁屏密码"
+        var error: NSError?
+        guard context.canEvaluatePolicy(
+            .deviceOwnerAuthentication, error: &error) else {
+            noPasscode = true
+            message = "这台设备没有设置锁屏密码，无法验证。"
+            return
+        }
+        isAuthenticating = true
+        context.evaluatePolicy(
+            .deviceOwnerAuthentication,
+            localizedReason: "解锁 Noir") { success, authError in
+            DispatchQueue.main.async {
+                isAuthenticating = false
+                if success {
+                    onUnlock()
+                } else if let laError = authError as? LAError,
+                          laError.code == .userCancel
+                            || laError.code == .systemCancel
+                            || laError.code == .appCancel {
+                    message = "已取消验证，点「解锁」可重试。"
+                } else {
+                    message = "验证未通过，点「解锁」重试，"
+                        + "或在系统弹窗里输入锁屏密码。"
+                }
             }
         }
     }
@@ -508,6 +629,28 @@ struct SettingsView: View {
     @AppStorage("scrapeSource") private var scrapeSource = "apiFirst"
     @AppStorage("followDeviceOrientationV2")
     private var followDeviceOrientation = true
+    /// 隐私与安全五开关（2.3.7）：App 上锁默认关，
+    /// 四个操作验证默认开。改任一开关先过面容/锁屏
+    /// 密码验证，取消/失败开关原样不动。
+    @AppStorage(PrivacyKeys.appLock)
+    private var appLockEnabled = false
+    @AppStorage(PrivacyKeys.verifyClearCover)
+    private var verifyClearCover = true
+    @AppStorage(PrivacyKeys.verifyClearPlayback)
+    private var verifyClearPlayback = true
+    @AppStorage(PrivacyKeys.verifyLogout115)
+    private var verifyLogout115 = true
+    @AppStorage(PrivacyKeys.verifyClearCache)
+    private var verifyClearCache = true
+    /// 无锁屏密码时待额外确认的开关更改（App 上锁开启
+    /// 除外：无密码直接拒绝开启，防把自己锁在门外）。
+    @State private var noPasscodeToggle: PendingToggleChange?
+
+    struct PendingToggleChange: Identifiable {
+        let id = UUID()
+        let title: String
+        let apply: () -> Void
+    }
 
     enum PendingConfirm: Identifiable {
         case logout115, logoutJavDB, clearCache
@@ -525,27 +668,24 @@ struct SettingsView: View {
         var message: String {
             switch self {
             case .logout115:
-                return "退出后需重新登录 115 才能浏览网盘与播放，重新登录折腾不好可能触发 115 风控；本地影片库、封面与播放进度保留。确认后还需验证面容或锁屏密码。"
+                return "退出后需重新登录 115 才能浏览网盘与播放，重新登录折腾不好可能触发 115 风控；本地影片库、封面与播放进度保留。"
             case .logoutJavDB:
                 return "退出后刮削会全部失败，需重新登录 JavDB 才能刮削；已刮削的影片信息保留。"
             case .clearCache:
-                return "将删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删；之后需重新导入并重新刮削。确认后还需验证面容或锁屏密码。"
+                return "将删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删；之后需重新导入并重新刮削。"
             case .clearCover:
                 return "只删封面图片，影片信息保留；封面下次打开需开 VPN 重新下载。"
             case .clearPlayback:
                 return "将清除全部播放进度与继续观看记录，不影响影片库。"
             }
         }
-        /// 退出 115 / 清空本地缓存：二次确认后还要过
-        /// 系统面容/锁屏密码验证（2.3.6）。
-        var requiresDeviceAuth: Bool {
-            self == .logout115 || self == .clearCache
-        }
         var authReason: String {
             switch self {
             case .logout115: return "确认退出 115 登录"
             case .clearCache: return "确认清空本地缓存"
-            default: return "确认操作"
+            case .clearCover: return "确认清理封面缓存"
+            case .clearPlayback: return "确认清理播放缓存"
+            case .logoutJavDB: return "确认操作"
             }
         }
         var confirmTitle: String {
@@ -554,6 +694,72 @@ struct SettingsView: View {
             case .clearCache: return "清空"
             case .clearCover: return "清理封面缓存"
             case .clearPlayback: return "清理播放缓存"
+            }
+        }
+    }
+
+    /// 该操作是否要过验证：看「隐私与安全」对应开关
+    /// （2.3.7 四个操作各一开关，默认开）。退出 JavDB
+    /// 不在保护范围，只二次确认。
+    private func verificationEnabled(
+        for action: PendingConfirm) -> Bool {
+        switch action {
+        case .clearCover: return verifyClearCover
+        case .clearPlayback: return verifyClearPlayback
+        case .logout115: return verifyLogout115
+        case .clearCache: return verifyClearCache
+        case .logoutJavDB: return false
+        }
+    }
+
+    /// 二次确认文案：验证开关开着才提验证那句，
+    /// 关了只说后果，不误导。
+    private func confirmMessage(
+        for action: PendingConfirm) -> String {
+        verificationEnabled(for: action)
+            ? action.message
+                + "确认后还需验证面容或锁屏密码，通过才执行。"
+            : action.message
+    }
+
+    /// 改隐私开关先验证：成功才真正写入，取消/失败
+    /// 开关保持原样。设备无锁屏密码时：开启 App 上锁
+    /// 直接拒绝（防锁死门外）；其余开关走额外确认，
+    /// 与高危操作无密码兜底一致，不静默生效。
+    private func requestToggleChange(
+        title: String, isAppLock: Bool = false,
+        target: Bool, apply: @escaping (Bool) -> Void) {
+        let context = LAContext()
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        context.localizedFallbackTitle = "输入锁屏密码"
+        var error: NSError?
+        guard context.canEvaluatePolicy(
+            .deviceOwnerAuthentication, error: &error) else {
+            if isAppLock && target {
+                authMessage = "这台设备没有设置锁屏密码，"
+                    + "无法开启 App 上锁。请先在系统设置里"
+                    + "设好锁屏密码再开启，开关保持关闭。"
+            } else {
+                noPasscodeToggle = PendingToggleChange(
+                    title: title) { apply(target) }
+            }
+            return
+        }
+        context.evaluatePolicy(
+            .deviceOwnerAuthentication,
+            localizedReason: "确认更改「\(title)」") {
+            success, authError in
+            DispatchQueue.main.async {
+                if success {
+                    apply(target)
+                } else if let laError = authError as? LAError,
+                          laError.code == .userCancel
+                            || laError.code == .systemCancel
+                            || laError.code == .appCancel {
+                    authMessage = "已取消验证，开关未更改。"
+                } else {
+                    authMessage = "验证未通过，开关未更改。"
+                }
             }
         }
     }
@@ -626,14 +832,14 @@ struct SettingsView: View {
             Button("取消", role: .cancel) { pendingConfirm = nil }
             Button(action.confirmTitle, role: .destructive) {
                 pendingConfirm = nil
-                if action.requiresDeviceAuth {
+                if verificationEnabled(for: action) {
                     authenticateThenPerform(action)
                 } else {
                     perform(action)
                 }
             }
         } message: { action in
-            Text(action.message)
+            Text(confirmMessage(for: action))
         }
         .alert("未设置锁屏密码",
                isPresented: Binding(
@@ -655,6 +861,21 @@ struct SettingsView: View {
         } message: {
             Text(authMessage ?? "")
         }
+        .alert("未设置锁屏密码",
+               isPresented: Binding(
+                   get: { noPasscodeToggle != nil },
+                   set: { if !$0 { noPasscodeToggle = nil } }),
+               presenting: noPasscodeToggle) { change in
+            Button("取消", role: .cancel) {
+                noPasscodeToggle = nil
+            }
+            Button("仍然更改", role: .destructive) {
+                noPasscodeToggle = nil
+                change.apply()
+            }
+        } message: { change in
+            Text("这台设备没有设置锁屏密码，无法用密码确认更改「\(change.title)」。确定仍要更改吗？")
+        }
     }
 
     private var content: some View {
@@ -667,6 +888,7 @@ struct SettingsView: View {
                 playbackCard
                 scrapeCard
                 cacheCard
+                privacyCard
                 dangerCard
                 notesCard
                 aboutCard
@@ -926,7 +1148,7 @@ struct SettingsView: View {
         return SettingsGroup(
             title: "缓存管理", icon: "internaldrive.fill",
             iconColor: .pink,
-            footer: "清理封面缓存只删封面图片，影片信息保留，封面下次打开按需重新下载（需开 VPN）；清理播放缓存只清播放进度与继续观看，不影响影片库。") {
+            footer: "清理封面缓存只删封面图片，影片信息保留，封面下次打开按需重新下载（需开 VPN）；清理播放缓存只清播放进度与继续观看，不影响影片库。两个清理先二次确认，「隐私与安全」里对应验证开关打开时还需验证面容或锁屏密码。") {
             SettingsRow(
                 icon: "photo.stack", iconColor: .pink,
                 title: "封面缓存",
@@ -953,11 +1175,102 @@ struct SettingsView: View {
         }
     }
 
+    /// 隐私与安全（2.3.7）：复用设置页分组卡/行/图标
+    /// 组件，图标与对应操作行同符号同颜色，不出现第二
+    /// 种类型。五开关独立，改开关先验证（见
+    /// requestToggleChange）。
+    private var privacyCard: some View {
+        SettingsGroup(
+            title: "隐私与安全", icon: "lock.shield.fill",
+            iconColor: .purple,
+            footer: "App 上锁打开后，只有把 Noir 从后台划掉再重新打开才需要验证面容或锁屏密码；只是切到别的软件、回桌面或锁屏解锁回来，有后台活动不上锁。操作验证打开时，对应操作先二次提醒，再验证通过才执行；关掉则只二次提醒。修改以上开关需要先验证一次，防止别人拿到手机偷偷关掉保护。") {
+            privacyToggleRow(
+                icon: "lock.fill", iconColor: .purple,
+                title: "App 上锁",
+                subtitle: "划掉后台重开才验证",
+                isOn: appLockEnabled) { target in
+                requestToggleChange(
+                    title: "App 上锁", isAppLock: true,
+                    target: target) { appLockEnabled = $0 }
+            }
+            SettingsDivider()
+            privacyToggleRow(
+                icon: "photo", iconColor: .red,
+                title: "清理封面缓存验证",
+                isOn: verifyClearCover) { target in
+                requestToggleChange(
+                    title: "清理封面缓存验证",
+                    target: target) { verifyClearCover = $0 }
+            }
+            SettingsDivider()
+            privacyToggleRow(
+                icon: "clock.arrow.circlepath", iconColor: .red,
+                title: "清理播放缓存验证",
+                isOn: verifyClearPlayback) { target in
+                requestToggleChange(
+                    title: "清理播放缓存验证",
+                    target: target) { verifyClearPlayback = $0 }
+            }
+            SettingsDivider()
+            privacyToggleRow(
+                icon: "rectangle.portrait.and.arrow.right",
+                iconColor: .red,
+                title: "退出 115 登录验证",
+                isOn: verifyLogout115) { target in
+                requestToggleChange(
+                    title: "退出 115 登录验证",
+                    target: target) { verifyLogout115 = $0 }
+            }
+            SettingsDivider()
+            privacyToggleRow(
+                icon: "trash.fill", iconColor: .red,
+                title: "清空本地缓存验证",
+                isOn: verifyClearCache) { target in
+                requestToggleChange(
+                    title: "清空本地缓存验证",
+                    target: target) { verifyClearCache = $0 }
+            }
+        }
+    }
+
+    /// 隐私开关行：与播放/刮削开关行同排版（图标+标题
+    /// +绿色 Toggle），Toggle 的 set 被拦截先验证，
+    /// 验证通过才写入，开关视觉随存储值走。
+    private func privacyToggleRow(
+        icon: String, iconColor: Color, title: String,
+        subtitle: String? = nil, isOn: Bool,
+        onChange: @escaping (Bool) -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            SettingsIcon(systemImage: icon, color: iconColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.primary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 12)
+            Toggle("", isOn: Binding(
+                get: { isOn },
+                set: { target in
+                    if target != isOn { onChange(target) }
+                }))
+                .labelsHidden()
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 52)
+        .hitRect()
+    }
+
     /// 破坏性操作单独红色区，全部先弹二次确认。
     private var dangerCard: some View {
         SettingsGroup(title: "危险操作", icon: "exclamationmark.triangle.fill",
                       iconColor: .red, danger: true,
-                      footer: "退出 115 登录后需重新扫码登录才能浏览网盘与播放，本地影片库、封面与播放进度保留。退出 JavDB 登录后刮削会全部失败，需重新登录才能刮削，已刮削的影片信息保留。清空本地缓存会删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删，之后需重新导入并重新刮削。退出 115 登录与清空本地缓存会先二次确认，再验证面容或锁屏密码，通过才执行。") {
+                      footer: "退出 115 登录后需重新扫码登录才能浏览网盘与播放，本地影片库、封面与播放进度保留。退出 JavDB 登录后刮削会全部失败，需重新登录才能刮削，已刮削的影片信息保留。清空本地缓存会删除本地影片库记录、刮削信息、封面与播放进度，115 网盘源文件不删，之后需重新导入并重新刮削。以上操作先二次确认；「隐私与安全」里对应验证开关打开时，还需验证面容或锁屏密码，通过才执行。") {
             if store.isLoggedIn {
                 SettingsButtonRow(
                     icon: "rectangle.portrait.and.arrow.right",
@@ -1017,7 +1330,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.3.6" }
+    static var versionText: String { "v2.3.7" }
 }
 
 // MARK: - 设置行组件

@@ -268,6 +268,26 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 多女主主演员是否已由用户选定/跳过确认（2.3.4 新增）：
     /// true 后重新刮削不再重复弹窗。旧缓存无此字段。
     var leadActressConfirmed: Bool? = nil
+    /// 用户手动「演员归类」的目标演员（2.3.7 新增）：非 nil
+    /// 时女优分类以它为准，条目从未归类/未识别与原本地
+    /// 文件夹移出（归类时清 uncategorizedFolderID），重新
+    /// 扫描/刮削不覆盖。与 manualLeadActress 分开：「只归类
+    /// 不改名」时分类归目标演员、详情主演名保持原样；
+    /// 「归类并改名」时两者同为目标演员。旧缓存无此字段，
+    /// Optional 兼容解码，3900 部旧数据无损迁移。
+    var manualCategoryActress: String? = nil
+    /// 手动归类最后修改时间（备份合并判断用）。旧缓存无此字段。
+    var manualCategoryUpdatedAt: Date? = nil
+
+    /// 女优分类归属：手动归类优先，其次实际主演。
+    var effectiveCategoryActress: String? {
+        if let category = manualCategoryActress?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !category.isEmpty {
+            return category
+        }
+        return effectiveLeadActress
+    }
 
     /// 实际主演：手动主演优先，其次刮削名单第一位。
     var effectiveLeadActress: String? {
@@ -297,6 +317,14 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 已识别。文件名兜底（未刮削/刮削失败落兜底）、
     /// pending、failed、无 metadata 均为未识别，进「未归类」。
     var isIdentified: Bool {
+        // 手动演员归类过的视为已识别：从未归类/未识别移出，
+        // 即使原是文件名兜底或刮削未达标、之后重刮失败，
+        // 归类不弹回（2.3.7）。
+        if let category = manualCategoryActress?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !category.isEmpty {
+            return true
+        }
         guard case .success = state, let metadata else { return false }
         if metadata.isFilenameFallback { return false }
         // 2.3.4：刮到信息但女优识别不到的进未识别（未归类），
@@ -396,6 +424,13 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 失败/待刮削/番号不一致/无封面的条目只出现在「失败」页，不进影片库。
     /// 用户手动匹配确认过的条目视为番号已确认，只要求有封面。
     var isLibraryVisible: Bool {
+        // 手动归类过的恒可见：保证出现在目标演员名下，
+        // 不因无封面/番号不一致/重刮状态被藏回失败页。
+        if let category = manualCategoryActress?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !category.isEmpty {
+            return true
+        }
         guard case .success = state else { return false }
         // 用户已选 115/视频帧主封面：封面条件已满足，只看番号
         // 是否确认。
@@ -480,4 +515,20 @@ struct LeadActressChoice: Identifiable, Equatable {
 struct FolderImportCount: Equatable {
     var imported: Int
     var total: Int
+}
+
+/// 演员归类进行中状态（2.3.7）：多选页点「演员归类」后
+/// 切女优页选演员，勾选与来源页保留在各页本地状态里，
+/// 这里只记所选番号、来源标签与来源页令牌。取消回来源
+/// 标签勾选 intact；成功回来源页清勾选并弹提示。
+struct PendingClassification: Equatable {
+    var codes: Set<String>
+    var sourceTab: Int
+    var sourceToken: UUID
+}
+
+/// 演员归类完成通知：来源多选页凭令牌认领，清勾选+提示。
+struct ClassificationCompletion: Equatable {
+    var token: UUID
+    var message: String
 }
