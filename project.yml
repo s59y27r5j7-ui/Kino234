@@ -16,8 +16,8 @@ settings:
     # 登录需重新登录（媒体库缓存保留，见 AV115App.LoginReset200）。
     # bundle id 保持 com.av115.app 不变，可覆盖安装旧版不丢数据；
     # Info.plist 的版本字段引用下面两个变量，无需另改。
-    MARKETING_VERSION: "2.3.4"
-    CURRENT_PROJECT_VERSION: "234"
+    MARKETING_VERSION: "2.3.5"
+    CURRENT_PROJECT_VERSION: "235"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   MediaPlayer:
@@ -50,19 +50,16 @@ targets:
         CFBundleDevelopmentRegion: zh_CN
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        CFBundleDisplayName: Kino
+        CFBundleDisplayName: Noir
         CFBundleName: $(PRODUCT_NAME)
         LSRequiresIPhoneOS: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UILaunchStoryboardName: ""
-        # 全 App 沉浸：状态栏恒隐藏（时间/信号/WiFi/电池
-        # 都不显示）。2.0.9 实测仍显示：VC-based=false 时
-        # SwiftUI .statusBarHidden 与 hosting controller 的
-        # prefersStatusBarHidden 全被系统忽略，场景化生命周期
-        # 下 UIStatusBarHidden 只管启动瞬间。故 VC-based
-        # 必须 true，由 ImmersiveHostingController 子类 +
-        # 逐页 .statusBarHidden(true) 恒隐藏。
+        # 状态栏正常显示，仅播放页沉浸隐藏。VC-based
+        # 必须 true，SwiftUI .statusBarHidden 才生效
+        # （标准 SwiftUI 根 hosting 亦然）；播放页全屏
+        # 模态 .statusBarHidden(true) 靠它隐藏。
         UIStatusBarHidden: false
         UIViewControllerBasedStatusBarAppearance: true
         UIRequiresFullScreen: true
@@ -75,16 +72,17 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        # 2.3.4 备份包文档类型（与 Info.plist 同步）。
+        # 备份包文档类型（与 Info.plist 同步）；UTI 与
+        # .kinobackup 扩展名保持不变，旧备份包照常导入。
         CFBundleDocumentTypes:
-          - CFBundleTypeName: Kino 备份包
+          - CFBundleTypeName: Noir 备份包
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner
             LSItemContentTypes:
               - com.av115.kinobackup
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.av115.kinobackup
-            UTTypeDescription: Kino 备份包
+            UTTypeDescription: Noir 备份包
             UTTypeConformsTo:
               - public.data
             UTTypeTagSpecification:
@@ -97,8 +95,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.av115.app
-        MARKETING_VERSION: "2.3.4"
-        CURRENT_PROJECT_VERSION: "234"
+        MARKETING_VERSION: "2.3.5"
+        CURRENT_PROJECT_VERSION: "235"
         PRODUCT_NAME: MediaPlayer
         # 模块名避开系统 MediaPlayer 框架（代码有 import MediaPlayer）。
         PRODUCT_MODULE_NAME: MediaLibraryApp

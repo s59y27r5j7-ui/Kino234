@@ -33,8 +33,11 @@ struct PlaybackRequest: Identifiable {
 /// 关则起播锁定横屏。不做手动旋转，避免乱转。
 ///
 /// 引擎：原画 mp4/mov/m4v 走 AVPlayer（编码不支持自动切
-/// VLC），其余格式（含 MKV/ISO）走 VLC 全格式内核；115
-/// 转码清晰度为 HLS，走 AVPlayer。外挂字幕解析后自绘覆盖，
+/// VLC），其余格式（MKV 等）走 VLC 全格式内核；115
+/// 转码清晰度为 HLS，走 AVPlayer。ISO 例外：先走 115
+/// 转码最高档，失败弹窗让用户选内置播放源（应用内解析
+/// ISO 主片流、本地代理喂 VLC 原画播放）或退出，绝不把
+/// ISO 原画直链直接喂 VLC（实测播不了）。外挂字幕解析后自绘覆盖，
 /// 双引擎通用；内嵌音轨/字幕走引擎原生选择。
 /// 播放器恒黑底深色，控件用 Liquid Glass（iOS 26/27 系统
 /// glassEffect，低版本材质兜底，见 GlassStyle）。
@@ -233,6 +236,19 @@ struct PlayerView: View {
                 engine.importSubtitle(from: url)
             }
         }
+        // ISO 的 115 转码无档/播放失败：弹窗让用户选内置
+        // 播放源或退出，不静默切换、不自动重试成环。
+        // 系统 alert 横竖屏都自适应，旋转不丢状态。
+        .alert("115 转码播放失败",
+               isPresented: $engine.showISOFallbackDialog) {
+            Button("内置播放源播放") {
+                engine.chooseISOBuiltIn(store: store)
+                scheduleAutoHide()
+            }
+            Button("退出", role: .cancel) { close() }
+        } message: {
+            Text("可改用内置播放源解析 ISO 原画播放，或退出。")
+        }
     }
 
     // MARK: - 画面 / 字幕 / 提示层
@@ -360,6 +376,8 @@ struct PlayerView: View {
             }
         }
         .padding(24)
+        // 横屏不拉满宽、竖屏不贴边，两种方向都居中好读。
+        .frame(maxWidth: 560)
         .playerLiquidGlass(in: RoundedRectangle(cornerRadius: 28))
         .padding(.horizontal, 24)
     }
@@ -775,8 +793,10 @@ struct PlayerView: View {
         case .quality:
             ForEach(engine.qualities) { quality in
                 panelRow(title: quality.label,
-                         subtitle: quality.isOriginal
-                            ? "原始文件直链" : "115 在线转码",
+                         subtitle: quality.isISOBuiltIn
+                            ? "内置播放源 · 原画解析"
+                            : quality.isOriginal
+                                ? "原始文件直链" : "115 在线转码",
                          selected: engine.quality == quality) {
                     self.panel = nil
                     Task {
@@ -1323,6 +1343,8 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published var quality: PlaybackQuality = .original
     @Published var qualities: [PlaybackQuality] = [.original]
     @Published var qualityNote: String?
+    /// ISO 的 115 转码无档/失败弹窗（内置播放源播放/退出）。
+    @Published var showISOFallbackDialog = false
     @Published var audioTracks: [TrackOption] = []
     @Published var embeddedSubtitleTracks: [TrackOption] = []
     @Published var externalSubtitles: [ExternalSubtitle] = []
@@ -1402,6 +1424,20 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// 原画直链（AVPlayer 播不了时切 VLC 复用，不重新取链）。
     private var originalURL: URL?
     private var didFallbackToVLC = false
+    /// ISO 内置播放源的本地代理（起播时建，关闭/切换/
+    /// 重试时 stopEngines 统一停掉）。
+    private var isoProxy: ISOLocalProxyServer?
+    /// 本轮 ISO 播放是否已弹过内置源弹窗：防失败→弹窗→
+    /// 失败成环。play() 与手动切回 115 转码时重置，
+    /// 内置源自身失败走错误页（重试/关闭），不再弹窗。
+    private var isoFallbackOffered = false
+    /// 待恢复的续播位置：115 转码失败弹窗时保存，
+    /// 切内置源后按此位置续播，不从头来。
+    private var pendingResumeTarget: Double?
+
+    private var currentFileIsISO: Bool {
+        currentRequest?.file.fileExtension == "iso"
+    }
     // 网速采样基线。
     private var speedSampleDate: Date?
     private var smoothedSpeed: Double = 0
@@ -1423,9 +1459,13 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     // MARK: 起播 / 切换
 
-    /// 播放（或切换到）一部影片：保存旧进度、重置清晰度为
-    /// 原画、按 initialPosition/已存进度续播，后台拉转码
-    /// 清晰度与同目录字幕（不阻塞起播）。
+    /// 播放（或切换到）一部影片：保存旧进度、按
+    /// initialPosition/已存进度续播。非 ISO 重置清晰度为
+    /// 原画直接起播，后台拉转码清晰度与同目录字幕；
+    /// ISO 必须先拉转码档、选最高档 115 转码起播
+    /// （原画直链喂 VLC 播不了），无转码档直接弹窗让
+    /// 用户选内置播放源或退出。错误页「重试」也走这里，
+    /// 所以 ISO 重试永远重跑 115 优先流程。
     func play(request: PlaybackRequest, store: LibraryStore) async {
         if let current = currentRequest, current.id != request.id {
             saveProgress(store: store)
@@ -1436,14 +1476,44 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         currentRequest = request
         activeStore = store
         quality = .original
-        qualities = [.original]
+        let isISO = request.file.fileExtension == "iso"
+        qualities = isISO ? [.isoBuiltIn] : [.original]
         qualityNote = nil
+        showISOFallbackDialog = false
+        isoFallbackOffered = false
+        pendingResumeTarget = nil
         externalSubtitles = importedSubtitles
         activeExternalSubtitleID = nil
         subtitleCues = []
         subtitleNote = request.file.parentCID == nil
             ? "同目录字幕自动挂载需重新扫描一次（旧缓存无目录信息），也可手动导入。"
             : nil
+        if isISO {
+            // 先停旧引擎（含旧 ISO 代理）再拉转码档，
+            // 拉档期间不让上一部片子在加载层后面继续播。
+            stopEngines()
+            isLoading = true
+            errorMessage = nil
+            statusText = "正在获取 115 转码清晰度…"
+            // 字幕发现不等转码档：拉档期间用户手动切
+            // 内置源（generation 变化）也不漏发现。
+            Task { await discoverSubtitles(request: request,
+                                           store: store) }
+            let fetched = await loadQualities(
+                request: request, store: store)
+            guard gen == generation else { return }
+            if let highest = fetched.first {
+                // 转码档已按码率降序，首档即最高画质。
+                quality = highest
+                await start(resumeAt: nil, store: store,
+                            generation: gen)
+            } else {
+                // 115 没给转码：不静默切内置源，弹窗二选一。
+                presentISOFallback(resume: resolvedResumeTarget(
+                    resumeAt: nil, request: request, store: store))
+            }
+            return
+        }
         await start(resumeAt: nil, store: store, generation: gen)
         guard gen == generation else { return }
         Task { await loadQualities(request: request, store: store) }
@@ -1453,10 +1523,73 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func switchQuality(_ target: PlaybackQuality,
                        store: LibraryStore) async {
         guard target != quality, currentRequest != nil else { return }
+        // 手动切回 115 转码是用户新一轮选择：若再失败，
+        // 允许重新弹窗选内置源（不算自动成环）。
+        if currentFileIsISO, target.hlsURL != nil {
+            isoFallbackOffered = false
+        }
+        showISOFallbackDialog = false
         generation += 1
         quality = target
         await start(resumeAt: position, store: store,
                     generation: generation)
+    }
+
+    /// ISO 的 115 转码无档/播放失败：停掉当前引擎，
+    /// 保存续播位置，弹窗「内置播放源播放 / 退出」。
+    /// 本轮已弹过则不再弹（防成环），改走错误页重试/关闭。
+    private func presentISOFallback(resume: Double?) {
+        let captured = position > 0 ? position : resume
+        let savedDuration = duration
+        generation += 1
+        stopEngines()
+        // 停引擎会清位置/时长，恢复显示值，弹窗后面
+        // 进度条不跳回 0；真正续播用 pendingResumeTarget。
+        position = captured ?? 0
+        duration = savedDuration
+        pendingResumeTarget = captured
+        isLoading = false
+        errorMessage = nil
+        if isoFallbackOffered {
+            errorMessage = "115 转码播放失败。可点重试重新获取转码，或关闭退出；也可在清晰度里手动选「内置原画」。"
+            return
+        }
+        isoFallbackOffered = true
+        statusText = "115 转码播放失败"
+        showISOFallbackDialog = true
+    }
+
+    /// 弹窗选「内置播放源播放」：按失败前位置续播。
+    func chooseISOBuiltIn(store: LibraryStore) {
+        showISOFallbackDialog = false
+        guard currentRequest != nil else { return }
+        quality = .isoBuiltIn
+        generation += 1
+        let resume = pendingResumeTarget
+        Task {
+            await start(resumeAt: resume, store: store,
+                        generation: generation)
+        }
+    }
+
+    /// 续播位置：显式指定 > initialPosition > 已存进度
+    /// （>10 秒才续，退 3 秒防接不上剧情）。
+    private func resolvedResumeTarget(
+        resumeAt: Double?, request: PlaybackRequest,
+        store: LibraryStore
+    ) -> Double? {
+        if let resumeAt = resumeAt {
+            return resumeAt > 0 ? resumeAt : nil
+        }
+        if let initial = request.initialPosition {
+            return initial > 0 ? initial : nil
+        }
+        if let progress = store.progress(for: request.code),
+           progress.fileID == request.file.id,
+           progress.position > 10 {
+            return max(progress.position - 3, 0)
+        }
+        return nil
     }
 
     private func start(resumeAt: Double?, store: LibraryStore,
@@ -1468,36 +1601,95 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         audioTracks = []
         embeddedSubtitleTracks = []
         didFallbackToVLC = false
-        statusText = quality.isOriginal
-            ? "正在获取播放直链…" : "正在切换清晰度…"
-
-        let resumeTarget: Double?
-        if let resumeAt = resumeAt {
-            resumeTarget = resumeAt > 0 ? resumeAt : nil
-        } else if let initial = request.initialPosition {
-            resumeTarget = initial > 0 ? initial : nil
-        } else if let progress = store.progress(for: request.code),
-                  progress.fileID == request.file.id,
-                  progress.position > 10 {
-            resumeTarget = max(progress.position - 3, 0)
-        } else {
-            resumeTarget = nil
+        let isISO = request.file.fileExtension == "iso"
+        // ISO 的「原画」档不存在于清晰度列表；万一旧状态
+        // 带着 .original 进来，也按内置源走，绝不把 ISO
+        // 直链喂 VLC。
+        let useISOBuiltIn = quality.isISOBuiltIn
+            || (isISO && quality.isOriginal)
+        if useISOBuiltIn, quality.isOriginal {
+            quality = .isoBuiltIn
         }
+        if useISOBuiltIn {
+            statusText = "正在解析 ISO…"
+        } else if quality.hlsURL != nil {
+            statusText = isISO
+                ? "正在用 115 转码播放…" : "正在切换清晰度…"
+        } else {
+            statusText = "正在获取播放直链…"
+        }
+
+        let resumeTarget = resolvedResumeTarget(
+            resumeAt: resumeAt, request: request, store: store)
+        pendingResumeTarget = resumeTarget
 
         do {
             let userAgent = Pan115Client.userAgent
-            if let hlsURL = quality.hlsURL {
-                // 115 转码 HLS：AVPlayer 原生播放，带 Cookie/UA。
-                let ok = try await startAVPlayer(
-                    url: hlsURL, userAgent: userAgent, store: store,
-                    resumeTarget: resumeTarget)
+            if useISOBuiltIn {
+                // 内置播放源：取原画直链 → Range 解析 ISO
+                // 主片流 → 本地代理 → VLC 原画播放（大缓冲）。
+                // 直链过期时代理上游凭 pickcode+Cookie 重取
+                // 一次（闭包只捕获值类型，不留 store 引用）。
+                let pickcode = request.file.pickcode
+                let cookie = store.cookie
+                let url = try await store.client().fetchDownloadURL(
+                    pickcode: pickcode, userAgent: userAgent)
                 guard gen == generation else { return }
-                if !ok {
-                    quality = .original
-                    qualityNote = "转码清晰度播放失败，已切回原画。"
-                    await start(resumeAt: resumeTarget, store: store,
-                                generation: gen)
+                let reader = ISOUpstreamReader(
+                    url: url, userAgent: userAgent,
+                    expectedSize: request.file.size > 0
+                        ? UInt64(request.file.size) : nil,
+                    refreshURL: {
+                        try await Pan115Client(cookie: cookie)
+                            .fetchDownloadURL(
+                                pickcode: pickcode,
+                                userAgent: userAgent)
+                    })
+                let stream = try await ISOPlaybackParser.parse(
+                    reader: reader)
+                guard gen == generation else { return }
+                let proxy = ISOLocalProxyServer(
+                    stream: stream, reader: reader)
+                let proxyURL = try await proxy.start()
+                guard gen == generation else {
+                    proxy.stop()
                     return
+                }
+                isoProxy = proxy
+                statusText = "内置播放源 · 原画"
+                startVLC(url: proxyURL, userAgent: userAgent,
+                         resumeTarget: resumeTarget,
+                         isoBuiltIn: true)
+            } else if let hlsURL = quality.hlsURL {
+                // 115 转码 HLS：AVPlayer 原生播放，带 Cookie/UA。
+                do {
+                    let ok = try await startAVPlayer(
+                        url: hlsURL, userAgent: userAgent,
+                        store: store, resumeTarget: resumeTarget)
+                    guard gen == generation else { return }
+                    if !ok {
+                        if isISO {
+                            // ISO 转码播不了：弹窗选内置源/退出，
+                            // 不静默切、更不回退 ISO 原画直链。
+                            presentISOFallback(resume: resumeTarget)
+                        } else {
+                            quality = .original
+                            qualityNote = "转码清晰度播放失败，已切回原画。"
+                            await start(resumeAt: resumeTarget,
+                                        store: store,
+                                        generation: gen)
+                        }
+                        return
+                    }
+                } catch {
+                    guard gen == generation else { return }
+                    // ISO 转码起播抛错与不可播同等对待：弹窗。
+                    // 非 ISO 保持原有错误页路径。
+                    if isISO {
+                        presentISOFallback(resume: resumeTarget)
+                        return
+                    }
+                    throw error
                 }
             } else {
                 // 原画直连：原始文件直链，不带转码参数；
@@ -1518,12 +1710,17 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
                                  resumeTarget: resumeTarget)
                     }
                 } else {
-                    // MKV/ISO 等全格式走 VLC 内核原画播放。
+                    // MKV 等全格式走 VLC 内核原画播放
+                    // （ISO 已在上面分流，不会走到这里）。
                     startVLC(url: url, userAgent: userAgent,
                              resumeTarget: resumeTarget)
                 }
             }
-            isLoading = false
+            // 内置源要等 VLC 真正出画/拿到时长才撤加载层
+            // （大缓冲起播慢，状态文案留着说明在干什么；
+            // refreshState 与定时器超时都会撤）。其余路径
+            // 与旧版一致，起播即撤。
+            isLoading = useISOBuiltIn && errorMessage == nil
             startTimer()
             refreshState()
         } catch is CancellationError {
@@ -1531,22 +1728,43 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         } catch {
             guard gen == generation else { return }
             isLoading = false
-            errorMessage = "播放失败：\(error.localizedDescription)"
+            if useISOBuiltIn {
+                // 内置源失败：普通错误页 + 重试/关闭，
+                // 不再弹窗、不无限重试。重试重跑 115 优先。
+                isoProxy?.stop()
+                isoProxy = nil
+                errorMessage = "内置播放源播放失败：\(error.localizedDescription)可点重试重新走 115 转码，或关闭退出。"
+            } else {
+                errorMessage = "播放失败：\(error.localizedDescription)"
+            }
         }
     }
 
+    /// 拉转码档并刷新清晰度列表，返回转码档（码率降序，
+    /// ISO 起播取首档即最高）。ISO 列表是
+    /// [内置原画] + 转码档，可手动互切；非 ISO 与旧版
+    /// 一致 [原画] + 转码档。切集后旧请求结果作废，
+    /// 返回空数组（调用方已用 generation 把关）。
+    @discardableResult
     private func loadQualities(request: PlaybackRequest,
-                               store: LibraryStore) async {
+                               store: LibraryStore) async
+        -> [PlaybackQuality] {
         let fetched = await TranscodeQualityFetcher.fetch(
             pickcode: request.file.pickcode, cookie: store.cookie)
-        guard currentRequest?.id == request.id else { return }
-        if fetched.isEmpty {
+        guard currentRequest?.id == request.id else { return [] }
+        if request.file.fileExtension == "iso" {
+            qualities = [.isoBuiltIn] + fetched
+            qualityNote = fetched.isEmpty
+                ? "115 未提供该 ISO 的转码清晰度，可用内置播放源原画播放。"
+                : "115 转码画质低于原画但更流畅；内置原画是 ISO 主片流直通，弱网可能卡顿。"
+        } else if fetched.isEmpty {
             qualities = [.original]
             qualityNote = "115 未提供该文件的转码清晰度（未转码或接口无返回），仅原画。"
         } else {
             qualities = [.original] + fetched
             qualityNote = "转码清晰度由 115 在线转码提供，画质低于原画，弱网时更流畅。"
         }
+        return fetched
     }
 
     // MARK: AVPlayer
@@ -1608,12 +1826,16 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             }
     }
 
-    /// AVPlayer 起播后失败：转码档切回原画；原画 mp4 编码
-    /// 不支持时复用同一直链切 VLC；其余报错误。
+    /// AVPlayer 起播后失败：ISO 转码档弹窗选内置源/退出
+    /// （保存当前进度续播）；非 ISO 转码档切回原画；
+    /// 原画 mp4 编码不支持时复用同一直链切 VLC；其余报错误。
     private func handleAVFailure() {
         guard !usesVLC, let store = activeStore,
               let request = currentRequest else { return }
-        if !quality.isOriginal {
+        if currentFileIsISO, quality.hlsURL != nil {
+            presentISOFallback(
+                resume: position > 0 ? position : pendingResumeTarget)
+        } else if !quality.isOriginal {
             quality = .original
             qualityNote = "转码清晰度播放失败，已切回原画。"
             generation += 1
@@ -1680,22 +1902,33 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     // MARK: VLC
 
+    /// isoBuiltIn = 本地代理的 ISO 主片流：原画码率大
+    /// （蓝光可达数十 Mbps），缓存放大到 8 秒抗抖动；
+    /// 普通直链仍 1 秒（3 秒缓存会让倍速切换要等管线
+    /// 排空才体感生效，延迟三四秒的元凶）。倍速/音轨/
+    /// 内嵌字幕/续播两条路共用同一套 VLC 逻辑。
     private func startVLC(url: URL, userAgent: String,
-                          resumeTarget: Double?) {
+                          resumeTarget: Double?,
+                          isoBuiltIn: Bool = false) {
         usesVLC = true
         avPlayer = nil
         resetSpeed()
         guard let media = VLCMedia(url: url) else {
-            errorMessage = "VLC 无法打开该文件直链，请重试。"
+            errorMessage = isoBuiltIn
+                ? "内置播放源播放失败：VLC 无法打开 ISO 主片流。可点重试重新走 115 转码，或关闭退出。"
+                : "VLC 无法打开该文件直链，请重试。"
             isLoading = false
+            if isoBuiltIn {
+                isoProxy?.stop()
+                isoProxy = nil
+            }
             return
         }
-        var options: [String: Any] = [
+        let caching = isoBuiltIn ? 8000 : 1000
+        let options: [String: Any] = [
             ":http-user-agent": userAgent,
-            // 缓存压到 1 秒：3 秒缓存会让倍速切换要等管线
-            // 排空才体感生效（延迟三四秒的元凶）。
-            ":network-caching": 1000,
-            ":file-caching": 1000,
+            ":network-caching": caching,
+            ":file-caching": caching,
             ":sub-margin": Self.vlcSubtitleMargin,
             ":freetype-rel-fontsize": Self.vlcSubtitleFontSize,
             ":freetype-bold": NSNull(),
@@ -1705,9 +1938,9 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             ":freetype-outline-thickness": 4,
             ":freetype-outline-opacity": 255
         ]
-        if currentRequest?.file.fileExtension == "iso" {
-            options[":dvdnav"] = NSNull()
-        }
+        // 旧版对 ISO 直链加的 :dvdnav 已移除：ISO 不再
+        // 直链喂 VLC，内置源喂的是 .m2ts/.vob 主片流，
+        // 不需要 DVD 导航模块。
         media.addOptions(options)
         vlcPlayer.media = media
         vlcResumeTarget = resumeTarget
@@ -1750,9 +1983,19 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             self.refreshState()
             switch newState {
             case .error:
+                // 已切走（转码/下一集）后旧 VLC 的迟到错误
+                // 不许覆盖新播放状态。
+                guard self.usesVLC else { return }
                 self.resetSpeed()
                 self.isLoading = false
-                self.errorMessage = "VLC 播放失败：文件可能已损坏、直链失效，或 ISO 镜像结构不受支持。重新点播放可刷新直链。"
+                if self.quality.isISOBuiltIn {
+                    // 内置源失败：错误页重试/关闭，不再弹窗。
+                    self.isoProxy?.stop()
+                    self.isoProxy = nil
+                    self.errorMessage = "内置播放源播放失败：VLC 无法解码 ISO 内的主片流，或网络中断（原画码率大，弱网容易断）。可点重试重新走 115 转码，或关闭退出。"
+                } else {
+                    self.errorMessage = "VLC 播放失败：文件可能已损坏、直链失效。重新点播放可刷新直链。"
+                }
             case .stopped:
                 if let request = self.currentRequest,
                    let store = self.activeStore,
@@ -2037,6 +2280,12 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
                 self.refreshState()
                 self.sampleSpeed()
                 self.tick += 1
+                // 内置源加载层兜底：30 秒还没出画也撤掉，
+                // 不让转圈挡住画面/错误判断（tick 每 0.5 秒）。
+                if self.isLoading, self.quality.isISOBuiltIn,
+                   self.tick > 60 {
+                    self.isLoading = false
+                }
                 if self.tick % 10 == 0, let store = self.activeStore {
                     // 定时保存不强制发布，避免全 App 页面反复重渲染。
                     self.saveProgress(store: store, force: false)
@@ -2090,6 +2339,12 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
                 position = target
                 pendingSeekTarget = target
                 pendingSeekDate = Date()
+            }
+            // 内置源起播加载层：VLC 出画（playing）或拿到
+            // 时长即撤，不等满 8 秒缓冲。
+            if isLoading, quality.isISOBuiltIn,
+               playing || duration > 0 {
+                isLoading = false
             }
         } else if let player = avPlayer {
             let playing = player.rate > 0
@@ -2181,6 +2436,10 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func stopEngines() {
+        // ISO 内置源代理随引擎一起停：关闭/切集/切清晰度/
+        // 重试都经这里，不留监听与上游连接。
+        isoProxy?.stop()
+        isoProxy = nil
         timer?.invalidate()
         timer = nil
         statusCancellable?.cancel()
@@ -2205,9 +2464,11 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         resetSpeed()
     }
 
-    /// 离开播放页：保存最后进度并释放播放器。
+    /// 离开播放页：保存最后进度并释放播放器
+    /// （stopEngines 同时停 ISO 内置源代理）。
     func stop(store: LibraryStore) {
         generation += 1
+        showISOFallbackDialog = false
         subtitleOffsetSeconds = 0
         refreshState()
         saveProgress(store: store)
@@ -2672,8 +2933,9 @@ final class PlayerContainerViewController: UIViewController {
 // MARK: - 全屏呈现修饰器
 
 /// `playerCover(item:store:)`：UIKit 全屏模态呈现播放器
-/// 容器（状态栏/方向决定链最简），退出恢复主界面竖屏锁
-/// 与状态栏。呈现期间 store.isPlayerPresented 让根视图
+/// 容器（状态栏/方向决定链最简）。主界面横竖屏都适配，
+/// 退出恢复自由旋转（.allButUpsideDown，含竖+左右横），
+/// 不写回竖屏锁与主界面打架。呈现期间 store.isPlayerPresented 让根视图
 /// 同步隐藏状态栏，双保险。
 struct PlayerCoverModifier: ViewModifier {
     @Binding var request: PlaybackRequest?
@@ -2722,10 +2984,16 @@ struct PlayerCoverModifier: ViewModifier {
     }
 
     private func dismiss() {
-        // 退出立即响应：先启动 dismiss 与竖屏几何请求，
-        // 音频会话释放延后异步，不阻塞退出动画。
+        // 退出立即响应：先启动 dismiss，音频会话释放延后
+        // 异步，不阻塞退出动画。方向恢复自由旋转
+        // （竖+左右横都放行）：主界面横竖都适配，绝不
+        // 写回 .portrait 把横握退出的用户锁死竖屏。
+        // 先抓握持方向再关方向通知（关了 orientation
+        // 可能变 unknown）。
+        let exitLandscape = PlayerView.deviceLandscape()
+        let exitDeviceOrientation = UIDevice.current.orientation
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
-        AppDelegate.orientationLock = .portrait
+        AppDelegate.orientationLock = .allButUpsideDown
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             SystemVolumeControl.deactivateAudioSession()
         }
@@ -2739,10 +3007,19 @@ struct PlayerCoverModifier: ViewModifier {
             .setNeedsUpdateOfSupportedInterfaceOrientations()
         let scene = container.view.window?.windowScene
         let presenting = container.presentingViewController
-        // 竖屏请求与 dismiss 同步发出，不等动画完成回调，
-        // 避免退出后还横屏停留一拍才转回。
-        scene?.requestGeometryUpdate(
-            .iOS(interfaceOrientations: .portrait)) { _ in }
+        // 按当前握持方向请求几何，与 dismiss 同步发出：
+        // 横握退出就留在横屏主界面，竖握（或播放器强制
+        // 横屏而手机竖着）才转回竖屏；平放方向不明时
+        // 不请求，交给系统自由旋转。播放中旋转只重排
+        // SwiftUI 布局，引擎/进度/弹窗状态都不受影响。
+        if let landscape = exitLandscape {
+            let mask: UIInterfaceOrientationMask = landscape
+                ? (exitDeviceOrientation == .landscapeRight
+                    ? .landscapeLeft : .landscapeRight)
+                : .portrait
+            scene?.requestGeometryUpdate(
+                .iOS(interfaceOrientations: mask)) { _ in }
+        }
         container.dismiss(animated: true) {
             self.container = nil
             self.request = nil

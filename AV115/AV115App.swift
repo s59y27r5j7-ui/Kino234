@@ -1,17 +1,29 @@
 import SwiftUI
 import UIKit
 
-/// 方向锁：主界面只竖屏；播放器呈现时放行全部方向，
-/// 由系统原生旋转跟随手机方向（状态栏/音量条/安全区
-/// 全部系统同步适配），退出播放恢复竖屏锁。
+/// 方向：主界面竖屏+横屏都适配（iPhone 竖/横，iPad
+/// 四向，与 Info.plist/project.yml 一致）；播放器呈现时
+/// 由其容器 VC 的 supportedInterfaceOrientations 读取
+/// orientationLock 做跟随/强制横屏，退出后主界面恢复
+/// 自由旋转，不被播放器退出时写回的 .portrait 锁死。
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    static var orientationLock: UIInterfaceOrientationMask = .portrait
+    /// 播放器专用方向掩码（PlayerContainerViewController
+    /// 读取）；主界面方向不看它，见下方 delegate 方法。
+    static var orientationLock: UIInterfaceOrientationMask =
+        .allButUpsideDown
 
     func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
-        Self.orientationLock
+        // App 级掩码恒放行主界面全部方向：iPhone 竖+左右
+        // 横（不含倒置），iPad 四向。播放器的方向限制由
+        // 其容器 VC 自己的 supportedInterfaceOrientations
+        // （= orientationLock）与系统取交集实现；这样播放
+        // 退出时即使 orientationLock 被写回 .portrait，
+        // 主界面也不会被锁死竖屏，用户仍可横握旋转。
+        UIDevice.current.userInterfaceIdiom == .pad
+            ? .all : .allButUpsideDown
     }
 }
 
@@ -70,74 +82,20 @@ enum LoginReset200 {
     }
 }
 
-/// 根 hosting controller：2.3.4 起状态栏恢复显示
-/// （时间/信号/WiFi/电池正常显示），Home 指示条不隐藏；
-/// 仅播放页保留沉浸隐藏。
-/// 前提是 Info.plist UIViewControllerBasedStatusBarAppearance
-/// =true；2.0.9 设 false 时本 override 与 SwiftUI
-/// .statusBarHidden 全被忽略，状态栏照常显示（实测截图）。
-final class ImmersiveHostingController<Content: View>:
-    UIHostingController<Content> {
-    override var prefersStatusBarHidden: Bool { false }
-    override var preferredStatusBarUpdateAnimation:
-        UIStatusBarAnimation { .none }
-    override var childForStatusBarHidden: UIViewController? { nil }
-    override var childForStatusBarStyle: UIViewController? { nil }
-    override var prefersHomeIndicatorAutoHidden: Bool { false }
-}
+// 根视图直接用标准 SwiftUI WindowGroup 承载（见
+// AV115App.body），不再嵌套 UIViewControllerRepresentable
+// + 内层 UIHostingController。此前双层 hosting 叠加：
+// 外层 SwiftUI hosting 按安全区内缩 representable，
+// 内层 hosting 再按自身安全区排版一遍，顶部多出一截
+// 黑带且内容被状态栏裁切（横屏侧边安全区同理双算）。
+// 独立签名 App（非 LiveContainer 宿主）无需那层包装。
+// 状态栏：Info.plist UIViewControllerBasedStatusBar
+// Appearance=true，标准 SwiftUI 根 hosting honours
+// .statusBarHidden(false) 正常显示；播放页全屏模态
+// 自己的 .statusBarHidden(true) + 容器 VC 仍可沉浸隐藏。
 
-/// 把根视图装进 ImmersiveHostingController。SwiftUI App
-/// 生命周期下无法直接替换 WindowGroup 的 hosting
-/// controller，用 representable 包装是最稳的可编译做法；
-/// 外层再叠 .statusBarHidden(false) 覆盖系统问外层
-/// hosting controller 的情况，逐页修饰兜底 push 页面。
-struct ImmersiveRootView: UIViewControllerRepresentable {
-    let store: LibraryStore
-
-    func makeUIViewController(
-        context: Context
-    ) -> ImmersiveHostingController<AnyView> {
-        let controller = ImmersiveHostingController(rootView: AnyView(
-            RootContainerView()
-                .environmentObject(store)
-                .statusBarHidden(false)
-                .persistentSystemOverlays(.automatic)))
-        // 内层 hosting view 必须跟随外层 frame 伸缩：
-        // 否则窗口尺寸/安全区变化（LiveContainer 宿主
-        // 横竖屏、安全区注入）后内层 frame 停在旧值，
-        // 视觉与触摸坐标整体错位（点第一个海报要点到
-        // 屏幕最左边才触发）。
-        controller.view.autoresizingMask = [
-            .flexibleWidth, .flexibleHeight]
-        return controller
-    }
-
-    func updateUIViewController(
-        _ uiViewController: ImmersiveHostingController<AnyView>,
-        context: Context) {
-        // 每次更新把内层 view 钉回父视图 bounds 原点，
-        // 杜绝 frame origin 残留偏移。
-        if let superview = uiViewController.view.superview,
-           uiViewController.view.frame != superview.bounds {
-            uiViewController.view.frame = superview.bounds
-        }
-    }
-
-    func sizeThatFits(
-        _ proposal: ProposedViewSize,
-        uiViewController: ImmersiveHostingController<AnyView>,
-        context: Context
-    ) -> CGSize? {
-        // 严格按外层提议尺寸占满，不用 hosting controller
-        // 的 fitting size（内容固有尺寸会让根视图小于
-        // 窗口、居中偏移，触摸区随之整体错位）。
-        proposal.replacingUnspecifiedDimensions()
-    }
-}
-
-/// 根容器：主界面 + 冷启动开屏动画（一模一样 X：
-/// 黑底、App 图标居中静止，随后图标快速放大充满
-/// 屏幕同时淡出，露出主界面）。
+/// 根容器：主界面 + 冷启动开屏动画（Noir 紫→品红
+/// 渐变底、图标+字标轻入场后淡出，露出主界面）。
 /// 开屏只是盖在主界面上的视觉层，ContentView 在其下
 /// 同步渲染/加载，不挡数据、不卡启动；状态只在进程
 /// 首次创建时为 true，热切换回前台不重播。
@@ -158,27 +116,42 @@ struct RootContainerView: View {
     }
 }
 
-/// 开屏动画：一模一样 X——全屏黑底，真实 App 图标
-/// 居中静止短暂停留（无字标、无先缩小淡入），随后
-/// 图标快速放大充满屏幕（放大穿越式）、整层淡出，
-/// 露出已加载的主界面。总时长约 1.0 秒；不吃触摸，
-/// 动画期间点按直达主界面。
+/// 开屏动画：Noir 紫→品红对角渐变满幅底，App 图标
+/// （104pt、圆角 23）+「Noir」白色字标居中，scale
+/// 0.92→1.0 伴随淡入（0.35s easeOut），停留约 0.25s，
+/// 整层淡出 0.3s，总时长约 0.9s。只动 transform/opacity，
+/// 不吃触摸、不挡主界面加载；减弱动态效果时只淡入淡出。
 struct SplashView: View {
     let onFinished: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var logoScale: CGFloat = 1
+    @State private var logoScale: CGFloat = 0.92
+    @State private var contentOpacity: Double = 0
     @State private var layerOpacity: Double = 1
 
     var body: some View {
         ZStack {
-            Color.black
+            LinearGradient(
+                colors: [
+                    Color(red: 0.416, green: 0, blue: 0.957),
+                    Color(red: 1, green: 0.078, blue: 0.576)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing)
                 .ignoresSafeArea()
-            logo
-                .scaleEffect(logoScale)
+            VStack(spacing: 18) {
+                logo
+                Text("Noir")
+                    .font(.system(size: 34, weight: .bold,
+                                  design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .scaleEffect(reduceMotion ? 1 : logoScale)
+            .opacity(contentOpacity)
         }
         .opacity(layerOpacity)
         .allowsHitTesting(false)
+        .environment(\.colorScheme, .dark)
         .statusBarHidden(false)
         .persistentSystemOverlays(.automatic)
         .task {
@@ -189,8 +162,8 @@ struct SplashView: View {
     /// 真实 App 图标图：SplashIcon.imageset 的
     /// icon-1024.png 由 scripts/generate_icon.py 与桌面
     /// 图标同一脚本、同一图构建时生成（见 project.yml
-    /// preBuildScripts），不是矢量复刻。图标原图是满幅
-    /// 方图，按系统图标圆角裁切显示。
+    /// preBuildScripts）。图标原图是满幅方图，按系统
+    /// 图标圆角裁切显示。
     private var logo: some View {
         Image("SplashIcon")
             .resizable()
@@ -201,35 +174,39 @@ struct SplashView: View {
     }
 
     private func play() async {
-        // 图标居中静止短暂停留（X 原版无入场动作）。
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        guard !Task.isCancelled else { return }
         if reduceMotion {
-            // 减弱动态效果：只淡出，不放大。
+            // 减弱动态效果：只淡入、停留、淡出，无缩放。
+            withAnimation(.easeOut(duration: 0.3)) {
+                contentOpacity = 1
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.3)) {
                 layerOpacity = 0
             }
-            try? await Task.sleep(nanoseconds: 320_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
             onFinished()
             return
         }
-        // 图标快速放大充满屏幕，放大后半程整层淡出，
-        // 露出主界面（X 的 logo 放大穿越式）。
-        withAnimation(.easeIn(duration: 0.55)) {
-            logoScale = 14
+        withAnimation(.easeOut(duration: 0.35)) {
+            logoScale = 1
+            contentOpacity = 1
         }
-        withAnimation(.easeIn(duration: 0.35).delay(0.2)) {
+        // 入场 0.35s + 停留约 0.25s。
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeIn(duration: 0.3)) {
             layerOpacity = 0
         }
-        try? await Task.sleep(nanoseconds: 580_000_000)
+        try? await Task.sleep(nanoseconds: 300_000_000)
         guard !Task.isCancelled else { return }
         onFinished()
     }
 }
 
 extension View {
-    /// 2.3.4：状态栏恢复显示。保留旧函数名避免逐页改调用，
+    /// 状态栏正常显示。保留旧函数名避免逐页改调用，
     /// 实际为显示状态栏（播放页单独沉浸隐藏不受影响）。
     func immersiveStatusBar() -> some View {
         statusBarHidden(false)
@@ -251,15 +228,13 @@ struct AV115App: App {
 
     var body: some Scene {
         WindowGroup {
-            // 不对 representable 做 ignoresSafeArea：外层
-            // 扩到安全区外、内层 hosting controller 再按
-            // 自己窗口安全区排版，两层坐标系叠加在
-            // LiveContainer 宿主下会整体触摸偏移。各页面
-            // 背景已各自 ignoresSafeArea 满幅，状态栏
-            // 隐藏靠 hosting 子类+逐页修饰，不靠这里。
-            ImmersiveRootView(store: store)
-                // 全 App 沉浸：状态栏恒隐藏 + Home 指示条
-                // 尽量隐藏（hosting 子类 + 逐页修饰多重保险）。
+            // 标准 SwiftUI 根：单层 hosting，安全区只算
+            // 一遍——内容在状态栏/刘海/Dynamic Island 之下，
+            // 各页面背景自行 ignoresSafeArea 满幅（横屏
+            // 侧边安全区同理，内容内缩、背景满幅）。
+            // 状态栏正常显示；仅播放页沉浸隐藏。
+            RootContainerView()
+                .environmentObject(store)
                 .statusBarHidden(false)
                 .persistentSystemOverlays(.automatic)
         }

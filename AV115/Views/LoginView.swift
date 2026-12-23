@@ -1,61 +1,79 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 
-/// 115 登录方式。默认安全扫码：二维码由 115 官方扫码接口按所选
-/// 官方终端生成，用 115 官方 App 扫码确认；扫码失败/终端被下架时，
-/// 再用账号密码官方网页登录兜底，手动粘贴 Cookie 是最后兜底。
+/// 115 登录方式（仅四种）：扫码（默认）/ 账号密码 / 短信验证码 / 网页。
+/// 四种最终都保存同一份登录 Cookie 到钥匙串。密码、手机号、验证码
+/// 只存在于本页 @State 内存，不持久化、不打印。
 enum LoginMethod: String, CaseIterable, Identifiable {
     case qrCode
-    case accountPassword
-    case manualCookie
+    case password
+    case sms
+    case web
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .qrCode: return "安全扫码"
-        case .accountPassword: return "网页账号"
-        case .manualCookie: return "Cookie"
+        case .qrCode: return "扫码"
+        case .password: return "密码"
+        case .sms: return "短信"
+        case .web: return "网页"
         }
     }
 }
 
 struct LoginView: View {
     @EnvironmentObject private var store: LibraryStore
-    /// 2.0.0 默认安全扫码，不再默认账号密码网页登录。
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var method: LoginMethod = .qrCode
     @State private var showWebLogin = false
     @State private var showJavDBLogin = false
+    @State private var javDBLoggedIn = false
 
     /// 2.0.0 首次启动清空了旧登录时提示重新登录（媒体库缓存保留）。
     @AppStorage(LoginReset200.noticePendingKey)
     private var resetNoticePending = false
 
-    // 扫码登录状态
-    @State private var qrImage: UIImage?
-    @State private var statusText = "正在获取二维码…"
-    @State private var refreshTrigger = 0
-    /// 扫码失败/过期/终端下架后置位，显示账号密码与 Cookie 兜底入口。
-    @State private var qrFailed = false
-    /// 刷新二维码冷却：防短时间反复刷新触发 115 风控（见刷新按钮）。
-    @State private var isRefreshCoolingDown = false
-    /// 扫码登录终端，持久化到 UserDefaults；切换后自动重新生成二维码。
-    /// 默认支付宝小程序（LoginAppType.saved 的默认值），2.0.0 首次启动
-    /// 已把旧版所选终端重置回默认，避免一上来就撞已下架终端。
+    // 扫码状态。终端持久化，默认支付宝小程序；已保存的选择不擅自改，
+    // 选了其它终端时在界面上一行提醒推荐项。
     @AppStorage(LoginAppType.storageKey)
     private var appTypeRaw = LoginAppType.alipaymini.rawValue
+    @State private var qrImage: UIImage?
+    @State private var qrStatus = "正在获取二维码…"
+    @State private var qrRefreshTrigger = 0
+    @State private var qrFailed = false
+    @State private var isQRRefreshCoolingDown = false
 
-    // 手动 Cookie 状态
-    @State private var manualCookie = ""
-    @State private var manualStatusText = ""
-    @State private var isVerifyingManual = false
-    /// 手动验证失败后冷却，防反复提交触发风控。
-    @State private var isManualCoolingDown = false
+    // 账号密码状态（仅内存）。
+    @State private var account = ""
+    @State private var password = ""
+    @State private var isPasswordLoggingIn = false
+    @State private var passwordError = ""
+    @State private var passwordNeedsWeb = false
+    @State private var isPasswordCoolingDown = false
+
+    // 短信状态（仅内存）。
+    @State private var phone = ""
+    @State private var smsCode = ""
+    @State private var isSendingSMS = false
+    @State private var smsCountdown = 0
+    @State private var isSMSLoggingIn = false
+    @State private var smsStatus = ""
+    @State private var smsNeedsWeb = false
+    @State private var isSMSCoolingDown = false
+
+    /// 横屏（高度紧凑）时二维码缩小，避免顶满屏幕；竖屏/iPad 240。
+    private var qrSize: CGFloat {
+        verticalSizeClass == .compact ? 180 : 240
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
+                // 内容限宽 420 并居中：横屏/iPad 不拉满整屏；
+                // ScrollView + 系统安全区保证横屏小高度可滚动、
+                // 刘海侧边不遮挡。旋转不改视图身份，@State 输入不丢。
+                VStack(spacing: 18) {
                     Text("登录 115 网盘")
                         .font(.title2.bold())
 
@@ -72,26 +90,32 @@ struct LoginView: View {
 
                     switch method {
                     case .qrCode:
-                        qrCodeSection
-                    case .accountPassword:
-                        accountPasswordSection
-                    case .manualCookie:
-                        manualCookieSection
+                        qrSection
+                    case .password:
+                        passwordSection
+                    case .sms:
+                        smsSection
+                    case .web:
+                        webSection
                     }
 
                     Divider()
-
-                    javDBSection
-
-                    Spacer()
+                    javDBRow
                 }
-                .padding()
+                .frame(maxWidth: 420)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .navigationTitle("Kino")
-            // 只在扫码页时才跑二维码轮询；切换方式/终端/刷新都会重启。
-            .task(id: "\(method.rawValue)-\(refreshTrigger)-\(appTypeRaw)") {
+            .navigationTitle("Noir")
+            .navigationBarTitleDisplayMode(.inline)
+            // 只在扫码页跑单条轮询；切方式/终端/刷新才重启，旋转不重启。
+            .task(id: "\(method.rawValue)-\(qrRefreshTrigger)-\(appTypeRaw)") {
                 guard method == .qrCode else { return }
                 await runQRLogin()
+            }
+            .task {
+                javDBLoggedIn = await JavDBAPIClient.shared.isLoggedIn
             }
             .sheet(isPresented: $showWebLogin) {
                 WebLoginView()
@@ -99,7 +123,9 @@ struct LoginView: View {
                     .statusBarHidden(false)
                     .persistentSystemOverlays(.automatic)
             }
-            .sheet(isPresented: $showJavDBLogin) {
+            .sheet(isPresented: $showJavDBLogin, onDismiss: {
+                Task { javDBLoggedIn = await JavDBAPIClient.shared.isLoggedIn }
+            }) {
                 JavDBLoginView()
                     .statusBarHidden(false)
                     .persistentSystemOverlays(.automatic)
@@ -108,335 +134,180 @@ struct LoginView: View {
         .immersiveStatusBar()
     }
 
-    // MARK: - 2.0.0 登录重置提示
+    // MARK: - 通用小组件
 
     private var resetNoticeBanner: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("2.0.0 需重新登录", systemImage: "arrow.clockwise.circle.fill")
-                .font(.subheadline.bold())
-            Text("已清空旧版 115 与 JavDB 登录状态，请重新登录一次："
-                 + "115 用下方安全扫码，JavDB 用页面下方入口。"
-                 + "媒体库、封面与播放进度缓存没有清除，登录后照常显示。")
+        HStack(spacing: 10) {
+            Text("2.0.0 已清空旧登录，请重新登录一次；媒体库缓存保留。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Button("知道了") {
-                resetNoticePending = false
-            }
-            .font(.footnote.bold())
+            Spacer()
+            Button("知道了") { resetNoticePending = false }
+                .font(.footnote.bold())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.secondary.opacity(0.12))
-        )
+        .background(RoundedRectangle(cornerRadius: 12)
+            .fill(Color.secondary.opacity(0.12)))
     }
 
-    // MARK: - 安全扫码登录（默认，推荐）
+    private func tip(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+    }
 
-    private var qrCodeSection: some View {
-        VStack(spacing: 16) {
-            Label("安全扫码登录（推荐）", systemImage: "qrcode.viewfinder")
-                .font(.headline)
+    private func errorText(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.red)
+            .multilineTextAlignment(.center)
+    }
 
+    /// 115 要求人工验证时的兜底按钮（不绕过验证码，去官方网页手动完成）。
+    private var webFallbackButton: some View {
+        Button("打开网页登录验证") { showWebLogin = true }
+            .buttonStyle(.bordered)
+    }
+
+    /// 失败冷却：禁用按钮数秒，防连点重试触发风控。
+    private func startCooldown(_ flag: Binding<Bool>, seconds: UInt64 = 8) {
+        flag.wrappedValue = true
+        Task {
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            flag.wrappedValue = false
+        }
+    }
+
+    // MARK: - 扫码
+
+    private var qrSection: some View {
+        VStack(spacing: 14) {
             if let qrImage {
                 Image(uiImage: qrImage)
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 240, height: 240)
+                    .frame(width: qrSize, height: qrSize)
                     .background(Color.white)
                     .cornerRadius(12)
                     .shadow(radius: 4)
             } else {
                 ProgressView()
-                    .frame(width: 240, height: 240)
+                    .frame(width: qrSize, height: qrSize)
             }
 
-            Text(statusText)
+            Text(qrStatus)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
-            Button(isRefreshCoolingDown ? "刷新二维码（请稍候）" : "刷新二维码") {
-                // 频率克制：手动刷新后冷却 5 秒，防短时间反复取码
-                // 触发 115 风控；首次刷新不受影响。
-                isRefreshCoolingDown = true
-                refreshTrigger += 1
-                Task {
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
-                    isRefreshCoolingDown = false
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(isRefreshCoolingDown)
-
-            HStack {
-                Text("登录终端")
+            HStack(spacing: 12) {
+                Text("终端")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                 Picker("登录终端", selection: $appTypeRaw) {
                     ForEach(LoginAppType.allCases) { type in
                         Text(type.displayName).tag(type.rawValue)
                     }
                 }
                 .pickerStyle(.menu)
+                Spacer()
+                Button(isQRRefreshCoolingDown ? "请稍候" : "刷新") {
+                    qrRefreshTrigger += 1
+                    startCooldown($isQRRefreshCoolingDown, seconds: 5)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isQRRefreshCoolingDown)
             }
-            .font(.subheadline)
 
-            Text("二维码由 115 官方扫码接口按所选终端生成，请用手机上的 "
-                 + "115 官方 App「扫一扫」并确认登录，App 不接触你的密码。"
-                 + "扫码是为所选终端（默认支付宝小程序）新增一个独立登录会话，"
-                 + "不会顶掉手机 115 官方 App 本身的登录，没有顶号风险。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            Text("风险提示：不要把二维码发给任何人，也不要扫来路不明的二维码；"
-                 + "只在自己手机的 115 官方 App 里确认。失败后不要短时间反复"
-                 + "刷新、切换终端或重试登录，频繁重试可能触发 115 风控验证，"
-                 + "先等一会儿再试。若提示“系统已下架”，换一个终端再试；"
-                 + "仍不行再用下方兜底方式。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if appTypeRaw != LoginAppType.alipaymini.rawValue {
+                tip("当前终端可能被 115 下架，推荐改选「支付宝小程序（推荐）」。")
+            } else {
+                tip("用手机 115 官方 App「扫一扫」确认；二维码不要发给任何人。")
+            }
 
             if qrFailed {
-                fallbackButtons
-            }
-        }
-    }
-
-    /// 扫码失败/终端下架时的兜底入口：账号密码官方网页 + 手动 Cookie。
-    private var fallbackButtons: some View {
-        VStack(spacing: 10) {
-            Text("扫码没成功？可以用兜底方式登录：")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            Button {
-                method = .accountPassword
-            } label: {
-                Text("改用账号密码（115 官方网页）")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-
-            Button {
-                method = .manualCookie
-            } label: {
-                Text("手动粘贴 Cookie")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-        }
-    }
-
-    // MARK: - 账号密码登录（兜底）
-
-    private var accountPasswordSection: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "person.crop.circle.badge.checkmark")
-                .font(.system(size: 56))
-                .foregroundStyle(.tint)
-
-            Text("兜底方式：仅在扫码失败或终端被 115 下架时使用。"
-                 + "在 115 官方页面输入账号密码登录，登录成功后自动保存登录状态。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            Button {
-                showWebLogin = true
-            } label: {
-                Text("打开 115 官方登录页")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-
-            Button("返回安全扫码") {
-                method = .qrCode
-            }
-            .buttonStyle(.bordered)
-
-            Text("账号密码只在 115 官方页面（115.com）输入，输入前核对域名，"
-                 + "App 不接触、不保存你的密码，只把登录 Cookie 保存到本机钥匙串。"
-                 + "网页登录是网页端会话，可能影响其它网页端的登录状态，"
-                 + "所以优先用安全扫码。密码输错或登录失败后不要连续反复重试，"
-                 + "频繁重试可能触发 115 风控/锁定，先停一会儿确认账号密码再试。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(.top, 12)
-    }
-
-    // MARK: - 手动粘贴 Cookie（最后兜底）
-
-    private var manualCookieSection: some View {
-        VStack(spacing: 12) {
-            Text("最后兜底：扫码与账号密码都用不了时，在浏览器登录 115 后复制 "
-                 + "Cookie（需含 UID、SEID，CID/KID 有则带上）粘贴到这里。"
-                 + "Cookie 只保存在本机钥匙串。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            TextField("UID=…; CID=…; SEID=…; KID=…", text: $manualCookie, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .lineLimit(3...6)
-
-            if !manualStatusText.isEmpty {
-                Text(manualStatusText)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            Button {
-                Task { await loginWithManualCookie() }
-            } label: {
-                if isVerifyingManual {
-                    ProgressView()
-                } else {
-                    Text("验证并登录")
+                HStack(spacing: 12) {
+                    Button("改用密码登录") { method = .password }
+                        .buttonStyle(.borderedProminent)
+                    Button("改用网页登录") { method = .web }
+                        .buttonStyle(.bordered)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(manualCookie.isEmpty || isVerifyingManual || isManualCoolingDown)
-
-            Button("返回安全扫码") {
-                method = .qrCode
-            }
-            .buttonStyle(.bordered)
         }
     }
 
-    private func loginWithManualCookie() async {
-        isVerifyingManual = true
-        manualStatusText = "正在验证 Cookie…"
-        do {
-            try await store.loginWithCookie(manualCookie)
-            manualStatusText = "登录成功"
-        } catch {
-            manualStatusText = "验证失败：\(error.localizedDescription)"
-                + "。请勿连续反复重试，先确认 Cookie 完整、等一会儿再试，"
-                + "频繁重试可能触发 115 风控。"
-            isManualCoolingDown = true
-            Task {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                isManualCoolingDown = false
-            }
-        }
-        isVerifyingManual = false
-    }
-
-    // MARK: - JavDB 账号（独立设备会话）
-
-    private var javDBSection: some View {
-        VStack(spacing: 10) {
-            Label("JavDB 账号（刮削用）", systemImage: "person.badge.key")
-                .font(.headline)
-
-            Text("JavDB 在本 App 里是独立设备会话：用本 App 独立生成的设备标识"
-                 + "登录、token 单独保存在钥匙串，与 JavDB 官方 App 的登录互不影响，"
-                 + "不会把官方 App 顶下线。登录 115 后也可以在「设置 → JavDB 账号」里登录。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            Button {
-                showJavDBLogin = true
-            } label: {
-                Text("登录 JavDB 账号")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-        }
-    }
-
-    // MARK: - 扫码登录流程
-
-    /// 扫码登录全流程：取 token → 显示二维码 → 轮询状态 → 兑换 Cookie。
-    /// 任一步失败都置 qrFailed，露出账号密码/手动 Cookie 兜底入口。
+    /// 取 token → 显示二维码 → 3 秒一次轮询（最多约 3 分钟）→ 兑换一次。
+    /// 任一步失败即停，不自动重试，由用户刷新/换终端/换方式。
     private func runQRLogin() async {
         let appType = LoginAppType(rawValue: appTypeRaw) ?? .alipaymini
         let client = Pan115Client(cookie: nil, appType: appType.rawValue)
         qrImage = nil
         qrFailed = false
-        statusText = "正在获取二维码…"
+        qrStatus = "正在获取二维码…"
         do {
             let token = try await client.fetchQRToken()
-            // 优先所选终端的二维码图片接口，失败再本地生成兜底。
-            if let imageData = await client.fetchQRImageData(uid: token.uid),
-               let image = UIImage(data: imageData) {
+            // 优先用接口返回的二维码内容本地生成（扫码真正认的内容，
+            // 且少一次请求）；没有才拉官方二维码图；再不行才拼 dg- 链接兜底。
+            if let content = token.qrcode, !content.isEmpty,
+               let image = Self.makeQRCode(from: content) {
+                qrImage = image
+            } else if let data = await client.fetchQRImageData(uid: token.uid),
+                      let image = UIImage(data: data) {
                 qrImage = image
             } else {
                 qrImage = Self.makeQRCode(from: "https://115.com/scan/dg-\(token.uid)")
             }
-            statusText = "请用手机 115 官方 App 扫一扫（当前终端：\(appType.displayName)），并确认登录"
+            qrStatus = "请用 115 官方 App 扫一扫并确认（终端：\(appType.displayName)）"
 
-            // 轮询约 3 分钟（3 秒一次，降频防风控）；失败即停、不自动重试，
-            // 避免频繁请求触发 115 风控，由用户决定刷新/换终端/兜底。
             var consecutiveUnknown = 0
             for _ in 0..<60 {
                 try Task.checkCancellation()
                 try await Task.sleep(nanoseconds: 3_000_000_000)
-                let status = try await client.pollQRStatus(token: token)
-                switch status {
+                switch try await client.pollQRStatus(token: token) {
                 case .waitingScan:
                     consecutiveUnknown = 0
-                    continue
                 case .scannedWaitingConfirm:
                     consecutiveUnknown = 0
-                    statusText = "已扫码，请在手机 115 官方 App 上确认登录"
+                    qrStatus = "已扫码，请在手机上确认登录"
                 case .confirmed:
-                    statusText = "登录成功，正在保存…"
-                    let cookie = try await client.exchangeCookie(uid: token.uid)
-                    store.saveCookie(cookie)
+                    qrStatus = "登录成功，正在保存…"
+                    // 兑换只发一次，失败不自动重试。
+                    store.saveCookie(try await client.exchangeCookie(uid: token.uid))
                     return
                 case .expired:
-                    statusText = "二维码已过期，请点「刷新二维码」，或用下方兜底方式"
+                    qrStatus = "二维码已失效，请刷新，或换一种登录方式"
                     qrFailed = true
                     return
                 case .cancelled:
-                    statusText = "已取消登录，请点「刷新二维码」重试，或用下方兜底方式"
+                    qrStatus = "已取消，请刷新二维码重试"
                     qrFailed = true
                     return
                 case .unknown(let message):
                     consecutiveUnknown += 1
-                    statusText = "状态未知：\(message)"
-                    // 终端被下架时继续轮询没有意义，直接露出兜底入口，
-                    // 并提示换终端（切换终端会自动重新生成二维码）。
                     if message.contains("下架") {
-                        statusText = "该终端已被 115 下架（\(message)），请换一个终端，"
-                            + "或用下方兜底方式登录"
+                        qrStatus = "该终端已被 115 下架，请换「支付宝小程序（推荐）」"
                         qrFailed = true
                         return
                     }
-                    // 状态连续异常就停轮询，不无限重试刷接口。
-                    if consecutiveUnknown >= 5 {
-                        statusText = "扫码状态连续异常（\(message)），已停止重试，"
-                            + "请等一会儿再刷新，或用下方兜底方式登录"
+                    qrStatus = "状态异常：\(message)"
+                    if consecutiveUnknown >= 3 {
+                        qrStatus = "扫码状态连续异常，已停止，请稍后再刷新或换方式"
                         qrFailed = true
                         return
                     }
                 }
             }
-            statusText = "二维码可能已过期，请点「刷新二维码」，或用下方兜底方式"
+            qrStatus = "二维码可能已过期，请刷新"
             qrFailed = true
         } catch is CancellationError {
-            // 视图消失或刷新触发，静默结束。
+            // 切方式/刷新触发，静默结束。
         } catch {
             let message = error.localizedDescription
-            if message.contains("下架") {
-                statusText = "该终端已被 115 下架（\(message)），请换一个终端，"
-                    + "或用下方兜底方式登录"
-            } else {
-                statusText = "扫码登录失败：\(message)\n可以点刷新、换终端，"
-                    + "或用下方兜底方式登录"
-            }
+            qrStatus = message.contains("下架")
+                ? "该终端已被 115 下架，请换「支付宝小程序（推荐）」"
+                : "扫码失败：\(message)"
             qrFailed = true
         }
     }
@@ -450,5 +321,221 @@ struct LoginView: View {
         let context = CIContext()
         guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cgImage)
+    }
+
+    // MARK: - 账号密码（原生表单）
+
+    private var passwordSection: some View {
+        VStack(spacing: 14) {
+            TextField("手机号 / 邮箱 / 115 账号", text: $account)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .textContentType(.username)
+                .submitLabel(.next)
+
+            SecureField("密码", text: $password)
+                .textFieldStyle(.roundedBorder)
+                .textContentType(.password)
+                .submitLabel(.go)
+                .onSubmit { Task { await loginWithPassword() } }
+
+            if !passwordError.isEmpty {
+                errorText(passwordError)
+            }
+            if passwordNeedsWeb {
+                webFallbackButton
+            }
+
+            Button {
+                Task { await loginWithPassword() }
+            } label: {
+                if isPasswordLoggingIn {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Text(isPasswordCoolingDown ? "登录（请稍候）" : "登录")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(account.trimmingCharacters(in: .whitespaces).isEmpty
+                      || password.isEmpty
+                      || isPasswordLoggingIn || isPasswordCoolingDown)
+
+            tip("密码只发给 115 官方接口（哈希后），本机不保存。")
+        }
+    }
+
+    private func loginWithPassword() async {
+        guard !isPasswordLoggingIn, !isPasswordCoolingDown else { return }
+        isPasswordLoggingIn = true
+        passwordError = ""
+        passwordNeedsWeb = false
+        // 密码用完即清，不留在界面状态里。
+        let submittedPassword = password
+        password = ""
+        do {
+            let cookie = try await Pan115Client(cookie: nil)
+                .loginWithPassword(account: account, password: submittedPassword)
+            store.saveCookie(cookie)
+        } catch Pan115Error.captchaRequired(let message) {
+            passwordError = "115 要求人工验证（\(message)），请用网页登录完成验证。"
+            passwordNeedsWeb = true
+            startCooldown($isPasswordCoolingDown)
+        } catch {
+            passwordError = "\(error.localizedDescription)。请勿连续重试，稍后再试。"
+            startCooldown($isPasswordCoolingDown)
+        }
+        isPasswordLoggingIn = false
+    }
+
+    // MARK: - 短信验证码
+
+    private var smsSection: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 10) {
+                TextField("手机号", text: $phone)
+                    .textFieldStyle(.roundedBorder)
+                    .keyboardType(.phonePad)
+                    .textContentType(.telephoneNumber)
+                    .autocorrectionDisabled()
+                Button(sendSMSButtonTitle) {
+                    Task { await sendSMSCode() }
+                }
+                .buttonStyle(.bordered)
+                .disabled(isSendingSMS || smsCountdown > 0
+                          || !Pan115Client.isPlausiblePhone(
+                                Pan115Client.normalizedPhone(phone)))
+            }
+
+            TextField("短信验证码", text: $smsCode)
+                .textFieldStyle(.roundedBorder)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .autocorrectionDisabled()
+
+            if !smsStatus.isEmpty {
+                tip(smsStatus)
+            }
+            if smsNeedsWeb {
+                webFallbackButton
+            }
+
+            Button {
+                Task { await loginWithSMS() }
+            } label: {
+                if isSMSLoggingIn {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Text(isSMSCoolingDown ? "登录（请稍候）" : "登录")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(smsCode.count < 4 || isSMSLoggingIn || isSMSCoolingDown
+                      || !Pan115Client.isPlausiblePhone(
+                            Pan115Client.normalizedPhone(phone)))
+
+            tip("验证码 60 秒内只能发一次；若要求滑块验证，请改用网页登录。")
+        }
+    }
+
+    private var sendSMSButtonTitle: String {
+        if isSendingSMS { return "发送中…" }
+        if smsCountdown > 0 { return "\(smsCountdown) 秒后重发" }
+        return "发送验证码"
+    }
+
+    private func sendSMSCode() async {
+        guard !isSendingSMS, smsCountdown == 0 else { return }
+        isSendingSMS = true
+        smsStatus = ""
+        smsNeedsWeb = false
+        do {
+            try await Pan115Client(cookie: nil).sendSMSCode(phone: phone)
+            smsStatus = "验证码已发送，请查收短信"
+            startSMSCountdown()
+        } catch Pan115Error.captchaRequired(let message) {
+            smsStatus = "115 要求人工验证（\(message)），请用网页登录完成验证。"
+            smsNeedsWeb = true
+            startSMSCountdown()
+        } catch {
+            smsStatus = "\(error.localizedDescription)。请勿连续重试，稍后再试。"
+            startSMSCountdown()
+        }
+        isSendingSMS = false
+    }
+
+    /// 发码后 60 秒倒计时（成功失败都计，防连发触发风控）。
+    private func startSMSCountdown() {
+        smsCountdown = 60
+        Task {
+            while smsCountdown > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if smsCountdown > 0 { smsCountdown -= 1 }
+            }
+        }
+    }
+
+    private func loginWithSMS() async {
+        guard !isSMSLoggingIn, !isSMSCoolingDown else { return }
+        isSMSLoggingIn = true
+        smsStatus = ""
+        smsNeedsWeb = false
+        let submittedCode = smsCode
+        smsCode = ""
+        do {
+            let cookie = try await Pan115Client(cookie: nil)
+                .loginWithSMS(phone: phone, code: submittedCode)
+            store.saveCookie(cookie)
+        } catch Pan115Error.captchaRequired(let message) {
+            smsStatus = "115 要求人工验证（\(message)），请用网页登录完成验证。"
+            smsNeedsWeb = true
+            startCooldown($isSMSCoolingDown)
+        } catch {
+            smsStatus = "\(error.localizedDescription)。请勿连续重试，稍后再试。"
+            startCooldown($isSMSCoolingDown)
+        }
+        isSMSLoggingIn = false
+    }
+
+    // MARK: - 网页登录（官方页面）
+
+    private var webSection: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "safari")
+                .font(.system(size: 48))
+                .foregroundStyle(.tint)
+            tip("在 115 官方页面登录，输入前核对域名是 115.com。")
+            Button {
+                showWebLogin = true
+            } label: {
+                Text("打开 115 官方登录页")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+        }
+        .padding(.top, 8)
+    }
+
+    // MARK: - JavDB（底部紧凑一行）
+
+    private var javDBRow: some View {
+        HStack(spacing: 10) {
+            Label("JavDB 账号（刮削用）", systemImage: "person.badge.key")
+                .font(.subheadline)
+            Text(javDBLoggedIn ? "已登录" : "未登录")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button(javDBLoggedIn ? "查看" : "登录") {
+                showJavDBLogin = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
     }
 }

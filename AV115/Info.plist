@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>Kino</string>
+	<string>Noir</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -29,7 +29,8 @@
 	</dict>
 	<key>UILaunchStoryboardName</key>
 	<string></string>
-	<!-- 2.3.4：状态栏恢复显示，仅播放页沉浸隐藏。 -->
+	<!-- 状态栏正常显示，仅播放页沉浸隐藏；
+	     VC-based=true 使 SwiftUI .statusBarHidden 生效。 -->
 	<key>UIStatusBarHidden</key>
 	<false/>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
@@ -52,14 +53,14 @@
 	<!-- 封面图来自 JavDB 及其 CDN，域名不固定且个别资源可能是 http，
 	     因此放开 ATS。代价是 App 内网络请求不强制 https，
 	     本 App 的 115/JavDB 请求本身都写死 https，仅图片加载可能走 http。 -->
-	<!-- 2.3.4 备份包：注册 .kinobackup 文档类型，
-	     文件 App 里点备份包可用 Kino 打开导入，
-	     分享面板可把备份包存到手机本地。 -->
+	<!-- Noir 备份包：注册 .kinobackup 文档类型（UTI 与
+	     扩展名不变，旧备份包照常导入），文件 App 里点
+	     备份包可用 Noir 打开导入，分享面板可存到本地。 -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Kino 备份包</string>
+			<string>Noir 备份包</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
@@ -76,7 +77,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.av115.kinobackup</string>
 			<key>UTTypeDescription</key>
-			<string>Kino 备份包</string>
+			<string>Noir 备份包</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>

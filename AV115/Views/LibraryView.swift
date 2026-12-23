@@ -225,7 +225,7 @@ struct LibraryView: View {
 
     private func recentCardWidth(_ screenWidth: CGFloat) -> CGFloat {
         let fraction: CGFloat = screenWidth < 600 ? 0.84 : 0.60
-        return min(screenWidth * fraction, 560, screenWidth - 32)
+        return min(screenWidth * fraction, 480, screenWidth - 32)
     }
 
     /// 大卡按发售封面原生比例完整显示不裁切；中央播放钮、
@@ -303,7 +303,7 @@ struct LibraryView: View {
         screenWidth: CGFloat,
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
-        let cardWidth = max(screenWidth / 4.3, 76)
+        let cardWidth = min(max(screenWidth / 4.3, 76), 130)
         return VStack(alignment: .leading, spacing: 12) {
             SectionHeaderLink(title: title, count: entries.count,
                               destination: destination)
@@ -362,11 +362,12 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, AppTheme.pagePadding)
             } else {
-                // 横向固定四列等宽：此前自适应列宽每行 3 个且
-                // 胶囊大小不一、间距大；四列紧凑胶囊更整洁。
+                // 自适应列数：竖屏约 4 列，横屏/iPad 自动
+                // 增多，胶囊不被拉宽。
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(
-                        .flexible(), spacing: 8), count: 4),
+                    columns: [GridItem(
+                        .adaptive(minimum: 78, maximum: 150),
+                        spacing: 8)],
                     alignment: .leading, spacing: 8
                 ) {
                     ForEach(groups.prefix(24), id: \.value) { group in
@@ -543,8 +544,10 @@ struct EntryGridView: View {
     @State private var renameSubfolderText = ""
     @State private var deleteSubfolderTarget: UncategorizedFolder?
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(), spacing: 12), count: 3)
+    // 自适应列数：iPhone 竖屏约 3 列（海报 ~110pt），
+    // 横屏约 6 列、iPad 更多；封面 2:3 比例不变。
+    private let columns = [GridItem(
+        .adaptive(minimum: 110, maximum: 170), spacing: 12)]
 
     /// 传入的是进入页面时的快照；按番号映射到 store 最新条目：
     /// 删除后立即从网格消失，详情里改的主封面等更新返回即
@@ -677,7 +680,7 @@ struct EntryGridView: View {
                 }
                 .padding(.horizontal, AppTheme.pagePadding)
                 .padding(.top, 16)
-                .padding(.bottom, isSelecting ? 96 : 28)
+                .padding(.bottom, 28)
             }
             }
         }
@@ -741,7 +744,7 @@ struct EntryGridView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("所选 \(selectedCodes.count) 部统一改主演，"
-                 + "保存后自动按新女优归类；同步/核对刮削"
+                 + "保存后自动按新女优归类；导入备份"
                  + "不会覆盖手动主演。")
         }
         .background(movePickerDialog)
@@ -909,49 +912,87 @@ struct EntryGridView: View {
             .hitRect()
     }
 
+    /// 多选底部栏：单行等宽按钮（全选/移动/改主演/
+    /// 删除），计数用小徽标，横竖屏都不换行、不拉伸
+    /// 过宽（内容限宽 700 居中，材质背景满幅）。
+    /// 由 safeAreaInset 承载，恒在标签栏之上、避开
+    /// Home 指示条与横屏侧边安全区。
     private func selectionBar(_ displayed: [LibraryEntry]) -> some View {
-        HStack(spacing: 12) {
-            Button(selectedCodes.count == displayed.count
-                   ? "取消全选" : "全选") {
-                selectedCodes = selectedCodes.count == displayed.count
-                    ? [] : Set(displayed.map { $0.code })
-            }
-            .font(.system(size: 16, weight: .medium))
-            Spacer()
-            if moveMode != .none {
-                Button {
-                    showMovePicker = true
-                } label: {
-                    Label("移动（\(selectedCodes.count)）",
-                          systemImage: "folder")
-                        .font(.system(size: 16, weight: .semibold))
+        let allSelected = !displayed.isEmpty
+            && selectedCodes.count == displayed.count
+        return VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                selectionButton(
+                    title: allSelected ? "取消全选" : "全选",
+                    systemImage: allSelected
+                        ? "xmark.circle" : "checkmark.circle",
+                    count: nil, disabled: displayed.isEmpty) {
+                    selectedCodes = allSelected
+                        ? [] : Set(displayed.map { $0.code })
                 }
-                .disabled(selectedCodes.isEmpty)
-                .opacity(selectedCodes.isEmpty ? 0.45 : 1)
+                if moveMode != .none {
+                    selectionButton(
+                        title: "移动", systemImage: "folder",
+                        count: selectedCodes.count,
+                        disabled: selectedCodes.isEmpty) {
+                        showMovePicker = true
+                    }
+                }
+                selectionButton(
+                    title: "改主演",
+                    systemImage: "person.crop.circle.badge.checkmark",
+                    count: selectedCodes.count,
+                    disabled: selectedCodes.isEmpty) {
+                    batchLeadName = ""
+                    showBatchLeadAlert = true
+                }
+                selectionButton(
+                    title: "删除", systemImage: "trash",
+                    count: selectedCodes.count,
+                    disabled: selectedCodes.isEmpty || !canDelete,
+                    destructive: true) {
+                    showDeleteConfirm = true
+                }
             }
-            Button {
-                batchLeadName = ""
-                showBatchLeadAlert = true
-            } label: {
-                Label("改主演（\(selectedCodes.count)）",
-                      systemImage: "person.crop.circle.badge.checkmark")
-                    .font(.system(size: 16, weight: .semibold))
-            }
-            .disabled(selectedCodes.isEmpty)
-            .opacity(selectedCodes.isEmpty ? 0.45 : 1)
-            Button(role: .destructive) {
-                showDeleteConfirm = true
-            } label: {
-                Label("删除（\(selectedCodes.count)）",
-                      systemImage: "trash")
-                    .font(.system(size: 16, weight: .semibold))
-            }
-            .disabled(selectedCodes.isEmpty || !canDelete)
-            .opacity(selectedCodes.isEmpty ? 0.45 : 1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: 700)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
         .background(.ultraThinMaterial)
+    }
+
+    private func selectionButton(
+        title: String, systemImage: String, count: Int?,
+        disabled: Bool, destructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: destructive ? .destructive : nil,
+               action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 12, weight: .bold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(
+                            Color.secondary.opacity(0.18)))
+                }
+            }
+            .font(.system(size: 15, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
     }
 
     /// 批量移动目标选择：未归类各文件夹 + 新建文件夹；
@@ -1361,8 +1402,10 @@ struct SearchView: View {
     var embedded: Bool = false
     @State private var searchText = ""
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(), spacing: 12), count: 3)
+    // 自适应列数：iPhone 竖屏约 3 列（海报 ~110pt），
+    // 横屏约 6 列、iPad 更多；封面 2:3 比例不变。
+    private let columns = [GridItem(
+        .adaptive(minimum: 110, maximum: 170), spacing: 12)]
 
     private var filtered: [LibraryEntry] {
         let keyword = searchText.trimmingCharacters(in: .whitespaces)
@@ -1422,6 +1465,8 @@ struct SearchView: View {
                                              style: .continuous))
             .padding(.horizontal, AppTheme.pagePadding)
             .padding(.bottom, 6)
+            .frame(maxWidth: 700)
+            .frame(maxWidth: .infinity)
             ScrollView {
                 if results.isEmpty {
                     EmptyStateView(
@@ -1778,15 +1823,17 @@ enum CategoryDimension: String, CaseIterable, Identifiable {
     }
 }
 
-/// 女优页：大标题 + 右侧搜索圆钮；三列真大头照 + 名字 + 部数。
+/// 女优页：大标题 + 右侧搜索圆钮；自适应列真大头照 + 名字 + 部数。
 /// 只显示主演女优，点头像进该女优影片页。
 struct ActressGridView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var showSearch = false
     @State private var searchText = ""
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(), spacing: 14), count: 3)
+    // 自适应列数：竖屏约 3 列，横屏/iPad 自动增多，
+    // 头像保持 1:1。
+    private let columns = [GridItem(
+        .adaptive(minimum: 110, maximum: 180), spacing: 14)]
 
     private var groups: [(value: String, entries: [LibraryEntry])] {
         let all = store.actressGroups
@@ -1924,6 +1971,8 @@ struct ActressGridView: View {
                                          style: .continuous))
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 14)
+        .frame(maxWidth: 700)
+        .frame(maxWidth: .infinity)
     }
 }
 

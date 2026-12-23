@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum Pan115Error: LocalizedError {
     case notLoggedIn
@@ -7,6 +8,8 @@ enum Pan115Error: LocalizedError {
     case server(String)
     /// 原样透传的错误文案（不加前缀），供上层统一组装，避免多层嵌套。
     case message(String)
+    /// 115 要求图形/滑块等人工验证：绝不绕过，引导用户去网页登录手动完成。
+    case captchaRequired(String)
     case qrExpired
     case qrCancelled
 
@@ -17,6 +20,8 @@ enum Pan115Error: LocalizedError {
         case .network(let msg): return "网络错误：\(msg)"
         case .server(let msg): return "115 返回错误：\(msg)"
         case .message(let msg): return msg
+        case .captchaRequired(let msg):
+            return "115 要求人工验证（\(msg)），请改用「网页」登录手动完成验证"
         case .qrExpired: return "二维码已过期，请刷新"
         case .qrCancelled: return "已取消登录"
         }
@@ -49,6 +54,9 @@ struct QRLoginToken {
     let uid: String
     let time: String
     let sign: String
+    /// 接口返回的二维码内容字符串（data.qrcode），本地生成二维码图用；
+    /// 这是扫码真正要编码的内容，不要自己拼 URL 猜。个别响应没有此字段。
+    let qrcode: String?
 }
 
 /// 扫码登录绑定的终端类型。
@@ -67,7 +75,7 @@ enum LoginAppType: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .alipaymini: return "支付宝小程序"
+        case .alipaymini: return "支付宝小程序（推荐）"
         case .wechatmini: return "微信小程序"
         case .qandroid: return "管理安卓端"
         case .web: return "网页端"
@@ -95,7 +103,7 @@ enum LoginAppType: String, CaseIterable, Identifiable {
 /// 接口为逆向所得，可能随 115 改版失效。扫码登录默认使用
 /// alipaymini（支付宝小程序）终端：tv / mac 等终端已被 115 下架，
 /// 扫码会提示“登录失败，系统已下架”。如某个终端扫码失败，
-/// 可在登录页切换终端（见 `LoginAppType`），或手动粘贴 Cookie。
+/// 可在登录页切换终端（见 `LoginAppType`），或改用其它登录方式。
 
 /// 115 请求全局闸门（2.3.4 降频加强）：所有 115 接口请求
 /// 串行排队、两次请求至少间隔 0.35 秒，避免并发/连发
@@ -141,35 +149,48 @@ struct Pan115Client {
         "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
     var cookie: String?
-    /// 扫码绑定的终端。取 token、拉二维码图、兑换 Cookie 必须用同一终端，
-    /// 因此放在实例上，登录流程中途不要更换。
+    /// 扫码绑定的终端（兑换 Cookie 时用；取 token/二维码图固定走 web）。
+    /// 放在实例上，登录流程中途不要更换。
     var appType: String = LoginAppType.saved.rawValue
 
     // MARK: - 扫码登录
 
-    /// 获取扫码登录 token（uid/time/sign）。
+    /// 获取扫码登录 token（uid/time/sign/qrcode）。
+    /// 取 token 固定走 web 终端（p115client / 115driver / AList 同款），
+    /// 绑定哪个终端只在兑换 Cookie 时用 appType 区分；旧版按所选终端
+    /// 取 token（如 qandroid）可能直接失败或拿到扫不了的码。
     func fetchQRToken() async throws -> QRLoginToken {
-        let url = URL(string: "https://qrcodeapi.115.com/api/1.0/\(appType)/1.0/token/")!
-        let json = try await getJSON(url: url, cookie: nil)
+        guard let url = URL(string: "https://qrcodeapi.115.com/api/1.0/web/1.0/token/") else {
+            throw Pan115Error.server("二维码接口地址无效")
+        }
+        let json = try await getJSON(url: url, cookie: nil, handleCookies: false)
         guard let data = json["data"] as? [String: Any],
               let uid = Self.stringValue(data["uid"]), !uid.isEmpty else {
-            throw Pan115Error.server("获取二维码 token 失败")
+            throw Pan115Error.server(Self.serverMessage(json) ?? "获取二维码失败，请稍后再试")
         }
         return QRLoginToken(
             uid: uid,
             time: Self.stringValue(data["time"]) ?? "",
-            sign: Self.stringValue(data["sign"]) ?? ""
+            sign: Self.stringValue(data["sign"]) ?? "",
+            qrcode: Self.stringValue(data["qrcode"])
         )
     }
 
-    /// 二维码图片数据。优先用所选终端的二维码图片接口；
-    /// 注意不要用 mac 终端的接口（已被 115 下架）。
-    /// 拉不到或返回的不是图片时返回 nil，由调用方用 CoreImage 本地生成兜底。
+    /// 二维码图片数据（兜底：token 没带 qrcode 内容时才拉图，
+    /// 正常情况本地生成、少一次请求）。固定 web 终端图片接口，
+    /// 带 qrfrom/client 参数（公开实现同款）；不要用 mac 等已下架终端。
+    /// 拉不到或返回的不是图片时返回 nil，由调用方本地生成兜底。
     func fetchQRImageData(uid: String) async -> Data? {
-        guard let url = URL(string: "https://qrcodeapi.115.com/api/1.0/\(appType)/1.0/qrcode?uid=\(uid)") else {
-            return nil
-        }
+        var components = URLComponents(
+            string: "https://qrcodeapi.115.com/api/1.0/web/1.0/qrcode")
+        components?.queryItems = [
+            URLQueryItem(name: "qrfrom", value: "1"),
+            URLQueryItem(name: "client", value: "0"),
+            URLQueryItem(name: "uid", value: uid)
+        ]
+        guard let url = components?.url else { return nil }
         var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await perform(request),
               let http = response as? HTTPURLResponse,
@@ -195,80 +216,286 @@ struct Pan115Client {
         return false
     }
 
-    /// 轮询扫码状态。
-    /// status 约定（常见实现）：0 未扫描、1 已扫描待确认、2 已确认、-1 已取消、-2 已过期。
+    /// 轮询扫码状态（调用方控制 ≥3 秒一次、单循环）。
+    /// status 约定：0 未扫描、1 已扫描待确认、2 已确认、
+    /// -1 已取消、-2 已取消/失效。顶层 state=0 表示二维码无效、
+    /// 应结束轮询（115 开放平台扫码文档同款约定）。
     func pollQRStatus(token: QRLoginToken) async throws -> QRLoginStatus {
-        var components = URLComponents(string: "https://qrcodeapi.115.com/get/status/")!
-        components.queryItems = [
+        var components = URLComponents(string: "https://qrcodeapi.115.com/get/status/")
+        components?.queryItems = [
             URLQueryItem(name: "uid", value: token.uid),
             URLQueryItem(name: "time", value: token.time),
-            URLQueryItem(name: "sign", value: token.sign)
+            URLQueryItem(name: "sign", value: token.sign),
+            // 防中间缓存把旧状态一直返回。
+            URLQueryItem(name: "_", value: String(Int(Date().timeIntervalSince1970 * 1000)))
         ]
-        let json = try await getJSON(url: components.url!, cookie: nil)
+        guard let url = components?.url else {
+            throw Pan115Error.server("扫码状态接口地址无效")
+        }
+        let json = try await getJSON(url: url, cookie: nil, handleCookies: false)
         let data = json["data"] as? [String: Any] ?? [:]
-        let status = Self.intValue(data["status"]) ?? -999
-        switch status {
-        case 0: return .waitingScan
-        case 1: return .scannedWaitingConfirm
-        case 2: return .confirmed
-        case -1: return .cancelled
-        case -2: return .expired
-        default:
-            // 个别终端返回文案字段，兜底透传。
-            let msg = Self.stringValue(data["msg"]) ?? Self.stringValue(json["message"]) ?? "状态码 \(status)"
-            return .unknown(msg)
-        }
-    }
-
-    /// 扫码确认后兑换 Cookie（UID/CID/SEID/KID）。
-    func exchangeCookie(uid: String) async throws -> String {
-        let url = URL(string: "https://passportapi.115.com/app/1.0/\(appType)/1.0/login/qrcode/")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = "uid=\(uid)&app=\(appType)".data(using: .utf8)
-
-        let (data, response) = try await perform(request)
-        guard let http = response as? HTTPURLResponse else {
-            throw Pan115Error.network("无响应")
-        }
-
-        // 优先从 Set-Cookie 头收集。
-        var pairs: [String: String] = [:]
-        if let headerFields = http.allHeaderFields as? [String: String] {
-            let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
-            for cookie in cookies {
-                pairs[cookie.name] = cookie.value
+        if let status = Self.intValue(data["status"]) {
+            switch status {
+            case 0: return .waitingScan
+            case 1: return .scannedWaitingConfirm
+            case 2: return .confirmed
+            case -1: return .cancelled
+            case -2: return .expired
+            default:
+                return .unknown(Self.serverMessage(json) ?? "状态码 \(status)")
             }
         }
-        // 个别情况下 Cookie 放在响应 JSON 的 data.cookie 里，兜底解析。
-        if pairs["UID"] == nil,
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let dataDict = json["data"] as? [String: Any],
-           let cookieDict = dataDict["cookie"] as? [String: Any] {
-            for (key, value) in cookieDict {
-                if let value = Self.stringValue(value) {
-                    pairs[key] = value
+        // 没有 status：state=1 继续等，state=0/其它按失效处理并透传文案。
+        if Self.intValue(json["state"]) == 1 {
+            return .waitingScan
+        }
+        if let message = Self.serverMessage(json), !message.isEmpty {
+            return .unknown(message)
+        }
+        return .expired
+    }
+
+    /// 扫码确认后兑换 Cookie（UID/CID/SEID/KID）。只发一次、永不自动重试。
+    /// 表单参数是 account={uid}&app={appType}（p115client/py115/公开实现一致）；
+    /// 旧版误写成 uid={uid}，是扫码确认后兑换失败的主因。
+    func exchangeCookie(uid: String) async throws -> String {
+        guard let url = URL(
+            string: "https://passportapi.115.com/app/1.0/\(appType)/1.0/login/qrcode/") else {
+            throw Pan115Error.server("扫码兑换接口地址无效")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Self.formBody([("account", uid), ("app", appType)])
+            .data(using: .utf8)
+        let (data, response) = try await perform(request)
+        return try Self.cookieString(from: data, response: response, url: url,
+                                     failureHint: "扫码兑换失败，请刷新二维码再试，或换终端/改用网页登录")
+    }
+
+    // MARK: - 账号密码登录（原生表单）
+
+    /// 账号密码登录，成功返回 Cookie 字符串（UID/CID/SEID/KID）。
+    /// 走 115 旧版 passport SSO ajax 接口（公开实现同款）：
+    /// POST https://passport.115.com/?ct=login&ac=ajax&is_ssl=1
+    /// 密码不发明文：ssopw = SHA1(SHA1(SHA1(密码)+SHA1(账号)) + ssoext大写)，
+    /// ssoext 为毫秒时间戳。ssoent 取 A1（网页端，仍在用；旧公开实现用的
+    /// B1 是未知旧安卓端，可能已下架）。密码只在内存里算哈希，不保存、不打印。
+    /// 未经真实账号验证：若 115 已要求滑块/图形验证码或改了协议，
+    /// 这里会抛 captchaRequired/server 错误，UI 引导改用网页登录手动验证。
+    func loginWithPassword(account: String, password: String) async throws -> String {
+        let account = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !account.isEmpty, !password.isEmpty else {
+            throw Pan115Error.message("请填写账号和密码")
+        }
+        guard let url = URL(string: "https://passport.115.com/?ct=login&ac=ajax&is_ssl=1") else {
+            throw Pan115Error.server("登录接口地址无效")
+        }
+        let ssoext = String(Int(Date().timeIntervalSince1970 * 1000))
+        let ssopw = Self.sha1Hex(
+            Self.sha1Hex(Self.sha1Hex(password) + Self.sha1Hex(account))
+            + ssoext.uppercased())
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/x-www-form-urlencoded; charset=UTF-8",
+                         forHTTPHeaderField: "Content-Type")
+        request.setValue("https://passport.115.com/", forHTTPHeaderField: "Referer")
+        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        request.httpBody = Self.formBody([
+            ("login[ssoent]", "A1"),
+            ("login[version]", "2.0"),
+            ("login[ssoext]", ssoext),
+            ("login[ssoln]", account),
+            ("login[ssopw]", ssopw),
+            ("login[ssovcode]", ssoext),
+            ("login[safe]", "1"),
+            ("login[time]", "1"),
+            ("login[safe_login]", "1"),
+            ("goto", "https://115.com/")
+        ]).data(using: .utf8)
+        // POST 不自动重试（perform 只重试 GET），失败由用户决定，防风控。
+        let (data, response) = try await perform(request)
+        return try Self.cookieString(from: data, response: response, url: url,
+                                     failureHint: "账号密码登录失败，请核对后稍后再试，或改用网页登录")
+    }
+
+    // MARK: - 短信验证码登录
+
+    /// 发送短信验证码。115 未公开此接口、公开客户端也无可靠实现，
+    /// 这里按 passportapi 的 app 登录路径规律做 best-effort 单次请求，
+    /// 未经真实账号验证；若返回要求滑块/图形验证，抛 captchaRequired
+    /// 引导网页登录，绝不绕过。手机号只在内存使用，不保存、不打印。
+    func sendSMSCode(phone: String) async throws {
+        let phone = Self.normalizedPhone(phone)
+        guard Self.isPlausiblePhone(phone) else {
+            throw Pan115Error.message("请填写正确的手机号")
+        }
+        let (data, response, url) = try await smsRequest(
+            path: "login/sms/send", fields: [("account", phone), ("mobile", phone),
+                                             ("phone", phone), ("app", "web")])
+        _ = response; _ = url
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw Pan115Error.message("短信接口无明确响应，可能需要人工验证，请改用「网页」登录")
+        }
+        if let message = Self.serverMessage(json) {
+            try Self.throwIfCaptcha(message)
+        }
+        let stateOK = (json["state"] as? Bool) == true
+            || Self.intValue(json["state"]) == 1
+            || Self.intValue(json["code"]) == 0
+            || Self.intValue(json["errno"]) == 0
+        let message = Self.serverMessage(json) ?? ""
+        if stateOK || message.contains("成功") || message.contains("已发送") {
+            return
+        }
+        throw Pan115Error.message(
+            message.isEmpty ? "验证码发送失败，请稍后再试，或改用「网页」登录" : message)
+    }
+
+    /// 短信验证码登录，成功返回 Cookie 字符串。接口同上为 best-effort、
+    /// 未经真实账号验证；单次请求不自动重试。验证码只在内存使用。
+    func loginWithSMS(phone: String, code: String) async throws -> String {
+        let phone = Self.normalizedPhone(phone)
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isPlausiblePhone(phone) else {
+            throw Pan115Error.message("请填写正确的手机号")
+        }
+        guard code.count >= 4, code.allSatisfy({ $0.isNumber }) else {
+            throw Pan115Error.message("请填写短信验证码")
+        }
+        let (data, response, url) = try await smsRequest(
+            path: "login/sms", fields: [("account", phone), ("mobile", phone),
+                                        ("phone", phone), ("code", code),
+                                        ("sms_code", code), ("app", "web")])
+        return try Self.cookieString(from: data, response: response, url: url,
+                                     failureHint: "短信登录失败，请核对验证码后稍后再试，或改用网页登录")
+    }
+
+    private func smsRequest(path: String, fields: [(String, String)])
+        async throws -> (Data, URLResponse, URL) {
+        guard let url = URL(
+            string: "https://passportapi.115.com/app/1.0/web/1.0/\(path)/") else {
+            throw Pan115Error.server("短信接口地址无效")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("https://115.com/", forHTTPHeaderField: "Referer")
+        request.httpBody = Self.formBody(fields).data(using: .utf8)
+        let (data, response) = try await perform(request)
+        return (data, response, url)
+    }
+
+    /// 去掉 +86/空格/连字符，只留数字主体。
+    static func normalizedPhone(_ raw: String) -> String {
+        var digits = raw.filter { $0.isNumber }
+        if digits.hasPrefix("86"), digits.count == 13 {
+            digits = String(digits.dropFirst(2))
+        }
+        return digits
+    }
+
+    static func isPlausiblePhone(_ phone: String) -> Bool {
+        phone.count == 11 && phone.hasPrefix("1") && phone.allSatisfy { $0.isNumber }
+    }
+
+    // MARK: - 登录响应共用解析
+
+    /// 从登录响应提取 Cookie：优先 JSON 的 data.cookie / cookie 字典，
+    /// 其次 Set-Cookie 头。必须同时有 UID 与 SEID 才算成功
+    /// （与 LibraryStore.loginWithCookie 的要求一致），否则按服务端
+    /// 文案抛错；文案含验证码/滑块等字样时抛 captchaRequired。
+    static func cookieString(from data: Data, response: URLResponse, url: URL,
+                             failureHint: String) throws -> String {
+        var pairs: [String: String] = [:]
+        var json: [String: Any]?
+        if let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            json = parsed
+            let dicts = [(parsed["data"] as? [String: Any])?["cookie"] as? [String: Any],
+                         parsed["cookie"] as? [String: Any]]
+            for dict in dicts {
+                for (key, value) in dict ?? [:] {
+                    if let value = stringValue(value), !value.isEmpty {
+                        pairs[key] = value
+                    }
                 }
             }
         }
-
+        if pairs["UID"] == nil || pairs["SEID"] == nil,
+           let http = response as? HTTPURLResponse,
+           let headerFields = http.allHeaderFields as? [String: String] {
+            for cookie in HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
+            where pairs[cookie.name] == nil && !cookie.value.isEmpty {
+                pairs[cookie.name] = cookie.value
+            }
+        }
         let wanted = ["UID", "CID", "SEID", "KID"]
         let parts = wanted.compactMap { key -> String? in
             guard let value = pairs[key], !value.isEmpty else { return nil }
             return "\(key)=\(value)"
         }
-        guard parts.contains(where: { $0.hasPrefix("UID=") }) else {
-            throw Pan115Error.server("登录兑换失败，未拿到 Cookie，请重试或手动粘贴 Cookie")
+        if pairs["UID"] != nil, pairs["SEID"] != nil {
+            return parts.joined(separator: "; ")
         }
-        return parts.joined(separator: "; ")
+        if let json, let message = serverMessage(json), !message.isEmpty {
+            try throwIfCaptcha(message)
+            throw Pan115Error.message(message)
+        }
+        // 非 JSON 响应（如验证页 HTML）多半是要求人工验证。
+        if json == nil, let text = String(data: data, encoding: .utf8),
+           text.contains("验证码") || text.lowercased().contains("captcha") {
+            throw Pan115Error.captchaRequired("需在官方页面完成验证")
+        }
+        throw Pan115Error.message(failureHint)
+    }
+
+    /// 服务端文案：message/msg/error 任一非空字符串。
+    static func serverMessage(_ json: [String: Any]) -> String? {
+        for key in ["message", "msg", "error"] {
+            if let value = stringValue(json[key]),
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return value
+            }
+        }
+        if let data = json["data"] as? [String: Any] {
+            for key in ["message", "msg", "error"] {
+                if let value = stringValue(data[key]), !value.isEmpty {
+                    return value
+                }
+            }
+        }
+        return nil
+    }
+
+    static func throwIfCaptcha(_ message: String) throws {
+        let lower = message.lowercased()
+        if message.contains("验证码") || message.contains("滑块")
+            || message.contains("人机") || message.contains("安全验证")
+            || lower.contains("captcha") || lower.contains("verify") {
+            throw Pan115Error.captchaRequired(message)
+        }
+    }
+
+    static func formBody(_ fields: [(String, String)]) -> String {
+        fields.map { "\(formEncode($0.0))=\(formEncode($0.1))" }
+            .joined(separator: "&")
+    }
+
+    static func sha1Hex(_ string: String) -> String {
+        Insecure.SHA1.hash(data: Data(string.utf8))
+            .map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Cookie 校验
 
     /// 用当前 Cookie 请求根目录第一页（只取 1 条）验证登录是否有效。
-    /// 账号密码登录（WKWebView 提取 Cookie）和手动粘贴 Cookie 后都先走这里，
+    /// 网页登录（WKWebView 提取 Cookie）后先走这里，
     /// 验证通过才保存，避免把过期/不完整的 Cookie 存进钥匙串。
     func validateCookie() async throws {
         guard let cookie, !cookie.isEmpty else { throw Pan115Error.notLoggedIn }
@@ -863,8 +1090,9 @@ struct Pan115Client {
 
     // MARK: - 基础请求
 
-    private func getJSON(url: URL, cookie: String?) async throws -> [String: Any] {
+    private func getJSON(url: URL, cookie: String?, handleCookies: Bool = true) async throws -> [String: Any] {
         var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = handleCookies
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         if let cookie, !cookie.isEmpty {

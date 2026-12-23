@@ -1,22 +1,15 @@
 import SwiftUI
 import WebKit
 
-/// 账号密码登录（兜底）：内嵌 115 官方网页，用户在官方页面输入账号密码，
-/// 登录成功后从 WKWebView 的 Cookie 仓库提取登录 Cookie 保存到钥匙串。
-///
-/// 2.0.0 起默认是安全扫码（见 LoginView）；本页只在扫码失败/终端被
-/// 115 下架时兜底。为什么不用原生账号密码表单：115 没有公开的
-/// 账号密码登录 API，走官方网页登录最稳，且账号密码只经过 115 官方
-/// 页面（115.com），App 本身不接触、不保存密码，只保存 Cookie。
-/// 频率克制：页面跳转触发的自动验证有次数与间隔上限、失败不自动
-/// 重试，避免频繁请求触发 115 风控。
+/// 网页登录：在 115 官方页面登录，成功后从 WKWebView 的 Cookie
+/// 仓库提取登录 Cookie 保存到钥匙串。也是原生密码/短信登录被
+/// 115 要求滑块等人工验证时的手动验证入口（绝不绕过验证码）。
+/// 频率克制：自动验证有次数与间隔上限、失败不自动重试，防风控。
 struct WebLoginView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var statusText = "兜底登录：请在下方 115 官方页面（115.com）登录，"
-        + "登录成功后点右上角「登录完成」。能扫码时请优先用安全扫码；"
-        + "密码失败后不要连续反复重试，以免触发 115 风控/锁定。"
+    @State private var statusText = "请在下方 115 官方页面（115.com）登录，成功后点右上角「登录完成」。"
     @State private var isVerifying = false
     /// 已自动尝试过的 Cookie，避免每次页面跳转完成都重复验证同一份失效 Cookie。
     @State private var lastAttemptedCookie: String?
@@ -74,7 +67,7 @@ struct WebLoginView: View {
                 await purgeOldWebCookiesIfNeeded()
                 isWebReady = true
             }
-            .navigationTitle("115 账号密码登录")
+            .navigationTitle("115 网页登录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -135,9 +128,7 @@ struct WebLoginView: View {
             statusText = "登录成功"
             dismiss()
         } catch {
-            statusText = "验证失败：\(error.localizedDescription)"
-                + "\n请确认已在页面登录成功，等一会儿再点「登录完成」重试；"
-                + "不要连续反复重试，以免触发 115 风控。"
+            statusText = "验证失败：\(error.localizedDescription)，请确认已登录成功，稍后再点「登录完成」。"
         }
         isVerifying = false
     }

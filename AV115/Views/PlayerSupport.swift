@@ -6,18 +6,26 @@ import VLCKit
 
 // MARK: - 清晰度（115 转码 m3u8）
 
-/// 一个可选清晰度。原画 = 原始文件直链；其余为 115 转码 HLS 分档。
+/// 一个可选清晰度。原画 = 原始文件直链；其余为 115 转码
+/// HLS 分档；ISO 另有「内置原画」= 应用内解析 ISO 主片流
+/// 本地代理播放（见 ISOPlayback.swift），同样无 HLS 地址，
+/// 用 isISOBuiltIn 与原画直链区分，ISO 绝不走原画直链。
 struct PlaybackQuality: Identifiable, Equatable {
-    /// "original" 或转码分档标识（分辨率/码率）。
+    /// "original" / "iso-built-in" 或转码分档标识（分辨率/码率）。
     let id: String
     let label: String
-    /// 转码 HLS 地址；原画为 nil（走原始文件直链）。
+    /// 转码 HLS 地址；原画/内置原画为 nil。
     let hlsURL: URL?
     /// 转码码率（bps），分档排序用；原画为 0。
     var bandwidth: Int = 0
+    /// ISO 内置播放源（解析主片流原画播放）。
+    var isISOBuiltIn: Bool = false
 
     static let original = PlaybackQuality(id: "original", label: "原画", hlsURL: nil)
-    var isOriginal: Bool { hlsURL == nil }
+    static let isoBuiltIn = PlaybackQuality(
+        id: "iso-built-in", label: "内置原画", hlsURL: nil,
+        isISOBuiltIn: true)
+    var isOriginal: Bool { hlsURL == nil && !isISOBuiltIn }
 }
 
 /// 拉取 115 转码清晰度列表。

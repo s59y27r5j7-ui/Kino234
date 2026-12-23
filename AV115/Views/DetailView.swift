@@ -34,11 +34,19 @@ struct DetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
+            // 横屏/iPad 内容限宽 700 居中：封面与正文
+            // 不被拉满整屏；封面高度再按屏高封顶，横屏
+            // 小高度下不占满整屏（仍可滚动看全）。
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    headerSection(screenWidth: geometry.size.width)
+                    headerSection(
+                        screenWidth: min(geometry.size.width, 700),
+                        maxCoverHeight: max(
+                            geometry.size.height * 0.78, 240))
                     contentSection
                 }
+                .frame(width: min(geometry.size.width, 700))
+                .frame(maxWidth: .infinity)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -80,12 +88,14 @@ struct DetailView: View {
 
     // MARK: 顶部全宽封面
 
-    private func headerSection(screenWidth: CGFloat) -> some View {
+    private func headerSection(screenWidth: CGFloat,
+                               maxCoverHeight: CGFloat) -> some View {
         // 高清原图 cover_url 做头图（thumb 小图放大不高清）。
         // 封面在状态栏之下正常显示：宽度全宽全部显示，
         // 高度按原图真实比例等比换算，完整清晰不拉伸不裁。
         let aspect = coverAspect ?? CoverLayout.releaseAspect
-        let coverHeight = screenWidth / max(aspect, 0.1)
+        let coverHeight = min(screenWidth / max(aspect, 0.1),
+                              maxCoverHeight)
         return VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .top) {
                 CachedImageView(

@@ -1548,18 +1548,6 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// 核对刮削入口（设置页）：已有备份/刮削信息逐部与
-    /// JavDB 核对，一致不更新、不一致才更新封面与信息，
-    /// 串行限速、连续失败即停，防触发 JavDB 封控。
-    func startVerifyScrape() {
-        guard !isScanning, !isScraping, !isBackupWorking else { return }
-        workTask?.cancel()
-        workTask = Task { [weak self] in
-            guard let self else { return }
-            await self.verifyScrapeAgainstJavDB()
-        }
-    }
-
     func cancelWork() {
         workTask?.cancel()
         isScanning = false

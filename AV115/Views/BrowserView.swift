@@ -205,6 +205,10 @@ struct BrowserView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        // 横屏/iPad 列表限宽居中，行不被拉满整屏；
+        // 竖屏不变。背景仍满幅（外层 background）。
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
@@ -412,6 +416,10 @@ struct BrowserView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
+        // 导入栏内容限宽居中，材质背景满幅（含横屏
+        // 侧边安全区下不露边）。
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Kino 备份包（.kinobackup）格式，2.3.4 新增。
+/// Noir 备份包（.kinobackup）格式。
 ///
 /// 本质是「只存储、不压缩」的 ZIP 包：
 /// - `manifest.json`：全部条目/未识别文件/本地归类/已导入
@@ -257,7 +257,7 @@ struct ZipStoredReader {
         let fileSize = try handle.seekToEnd()
         guard fileSize >= 22 else {
             throw KinoBackupError.message(
-                "这不是 Kino 备份包（文件太小）")
+                "这不是 Noir 备份包（文件太小）")
         }
         // 尾部找 End Of Central Directory（注释最长 64KB）。
         let tailLength = min(fileSize, 65_557)
@@ -277,7 +277,7 @@ struct ZipStoredReader {
         }
         guard let eocd = eocdIndex else {
             throw KinoBackupError.message(
-                "这不是 Kino 备份包（找不到包目录）")
+                "这不是 Noir 备份包（找不到包目录）")
         }
         let count = Int(tail.uint16LE(at: eocd + 10))
         let centralSize = Int(tail.uint32LE(at: eocd + 12))
@@ -340,7 +340,7 @@ struct ZipStoredReader {
     func data(for entry: Entry) throws -> Data {
         guard entry.method == 0 else {
             throw KinoBackupError.message(
-                "备份包用了不支持的压缩方式，请用 Kino 重新导出")
+                "备份包用了不支持的压缩方式，请用 Noir 重新导出")
         }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -368,7 +368,7 @@ struct ZipStoredReader {
     func extract(_ entry: Entry, to destination: URL) throws {
         guard entry.method == 0 else {
             throw KinoBackupError.message(
-                "备份包用了不支持的压缩方式，请用 Kino 重新导出")
+                "备份包用了不支持的压缩方式，请用 Noir 重新导出")
         }
         let readHandle = try FileHandle(forReadingFrom: url)
         defer { try? readHandle.close() }

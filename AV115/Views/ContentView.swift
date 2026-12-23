@@ -25,8 +25,8 @@ struct ContentView: View {
                 LoginView()
             }
         }
-        // 全 App 沉浸：状态栏恒隐藏（时间/信号/WiFi/电池
-        // 都不显示），Home 指示条尽量隐藏。
+        // 状态栏正常显示（时间/信号/WiFi/电池），
+        // Home 指示条自动；仅播放页沉浸隐藏。
         .statusBarHidden(false)
         .persistentSystemOverlays(.automatic)
         // 不做启动自动补刮：此前每次启动后台逐部重刮女优信息，
@@ -503,7 +503,6 @@ struct SettingsView: View {
     @State private var exportedBackupURL: URL?
     @State private var showBackupShare = false
     @State private var showBackupImporter = false
-    @State private var backupImportMode: BackupImportMode = .merge
     @State private var backupResultMessage: String?
     @AppStorage("scrapeSource") private var scrapeSource = "apiFirst"
     @AppStorage("followDeviceOrientationV2")
@@ -607,6 +606,11 @@ struct SettingsView: View {
             .padding(.horizontal, AppTheme.pagePadding)
             .padding(.top, 8)
             .padding(.bottom, 36)
+            // 横屏/iPad 内容限宽 700 居中，卡片不被拉满
+            // 整屏；竖屏宽度不足 700 时行为不变。第一张
+            // 卡在安全区（状态栏）之下，背景满幅。
+            .frame(maxWidth: 700)
+            .frame(maxWidth: .infinity)
         }
         .background(AppTheme.groupedBackground.ignoresSafeArea())
         // 与其他标签统一隐藏系统导航栏、自绘大标题：
@@ -636,12 +640,11 @@ struct SettingsView: View {
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                let mode = backupImportMode
                 Task {
                     do {
                         backupResultMessage =
                             try await store.importBackupPackage(
-                                from: url, mode: mode)
+                                from: url, mode: .merge)
                     } catch {
                         backupResultMessage =
                             "导入失败：\(error.localizedDescription)"
@@ -742,15 +745,14 @@ struct SettingsView: View {
         }
     }
 
-    /// 备份与同步（2.3.4）：导出全部封面+视频信息为
-    /// .kinobackup 存手机本地/发另一台设备；导入/同步
-    /// 合并补全不重复、不覆盖手动主演；核对刮削与
-    /// JavDB 逐部核对，一致不更新、不一致才更新。
+    /// 备份：导出全部封面+视频信息为 .kinobackup 存
+    /// 手机本地/发另一台设备；导入合并补全不重复、
+    /// 不覆盖手动主演。
     private var backupCard: some View {
         SettingsGroup(
-            title: "备份与同步", icon: "externaldrive.fill.badge.checkmark",
+            title: "备份", icon: "externaldrive.fill.badge.checkmark",
             iconColor: .green,
-            footer: "备份包包含全部封面图片与视频信息（番号/标题/女优/类型/字幕/本地归类/未识别），导出后在分享面板选「存储到文件」存到手机本地，也可发给另一台装 Kino 的设备导入，数据包互通。导入与同步都是合并：已有影片按文件对上补全，不重复、不覆盖你手动改的主演。导入备份后重新导入主文件，再点「核对刮削」与 JavDB 核对：一致不更新、不重下封面，不一致才更新，串行限速防封控。") {
+            footer: "备份包包含全部封面图片与视频信息（番号/标题/女优/类型/字幕/本地归类/未识别）。导出后在分享面板选「存储到文件」存到手机本地，也可发给另一台装 Noir 的设备导入。导入是合并：已有影片按文件对上补全，不重复、不覆盖你手动改的主演。") {
             SettingsButtonRow(
                 icon: "square.and.arrow.up.fill", iconColor: .green,
                 title: store.isBackupWorking
@@ -773,41 +775,11 @@ struct SettingsView: View {
                 title: "导入备份包",
                 disabled: store.isBackupWorking
                     || store.isScanning || store.isScraping) {
-                backupImportMode = .merge
                 showBackupImporter = true
             }
-            SettingsDivider()
-            SettingsButtonRow(
-                icon: "arrow.triangle.2.circlepath",
-                iconColor: .teal,
-                title: "同步数据包（只补新/较新）",
-                disabled: store.isBackupWorking
-                    || store.isScanning || store.isScraping) {
-                backupImportMode = .sync
-                showBackupImporter = true
-            }
-            SettingsDivider()
-            SettingsButtonRow(
-                icon: "checkmark.shield.fill", iconColor: .orange,
-                title: store.isScraping
-                    ? "正在核对刮削…" : "核对刮削（只更新不一致）",
-                disabled: store.isBackupWorking
-                    || store.isScanning || store.isScraping) {
-                store.startVerifyScrape()
-            }
-            if store.isScraping {
+            if !store.backupStatusText.isEmpty {
                 SettingsDivider()
-                SettingsButtonRow(
-                    icon: "stop.circle.fill", iconColor: .red,
-                    title: "停止核对/刮削", destructive: true) {
-                    store.cancelWork()
-                }
-            }
-            if !store.backupStatusText.isEmpty
-                || !store.progressText.isEmpty {
-                SettingsDivider()
-                Text(store.isScraping && !store.progressText.isEmpty
-                     ? store.progressText : store.backupStatusText)
+                Text(store.backupStatusText)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -947,7 +919,7 @@ struct SettingsView: View {
                         title: "软件版本", value: Self.versionText)
             SettingsDivider()
             SettingsRow(icon: "app.fill", iconColor: .blue,
-                        title: "Kino", value: "私人影院")
+                        title: "Noir", value: "私人影院")
         }
     }
 
@@ -959,7 +931,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.3.4" }
+    static var versionText: String { "v2.3.5" }
 }
 
 // MARK: - 设置行组件
