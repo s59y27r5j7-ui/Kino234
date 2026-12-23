@@ -302,13 +302,23 @@ private final class RangeDownload: NSObject, URLSessionDataDelegate,
         self.expectedStart = expectedStart
     }
 
+    private var ownSession: URLSession?
+
     func run(request: URLRequest,
              session: URLSession) async throws -> (Data, UInt64?) {
         try await withCheckedThrowingContinuation { continuation in
+            // 本 SDK 无 dataTask(with:delegate:) 重载，改用
+            // 自有 session 挂 delegate，finish 时 invalidate。
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 45
+            config.waitsForConnectivity = false
+            let own = URLSession(configuration: config,
+                                 delegate: self, delegateQueue: nil)
             lock.lock()
             self.continuation = continuation
+            self.ownSession = own
             lock.unlock()
-            let task = session.dataTask(with: request, delegate: self)
+            let task = own.dataTask(with: request)
             task.resume()
         }
     }
@@ -319,7 +329,10 @@ private final class RangeDownload: NSObject, URLSessionDataDelegate,
         finished = true
         let continuation = self.continuation
         self.continuation = nil
+        let own = ownSession
+        ownSession = nil
         lock.unlock()
+        own?.finishTasksAndInvalidate()
         continuation?.resume(with: result)
     }
 
