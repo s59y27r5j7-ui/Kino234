@@ -1,0 +1,1944 @@
+import SwiftUI
+
+/// 媒体库首页：大标题 + 右上圆钮（排序/刷新/失败），
+/// 最近观看大卡横滑、识别影片横滑海报（评分角标 + 番号标题）、
+/// 类型分类胶囊。女优分类在底部「女优」标签，只按主演女优。
+/// 「识别影片」只放已识别（刮削成功且非文件名兜底）且未被
+/// 移动进未归类文件夹的条目；未识别的在底部「未归类」标签。
+struct LibraryView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @State private var playbackRequest: PlaybackRequest?
+    @State private var sortOrder: LibrarySortOrder = .recentlyAdded
+
+    private var visible: [LibraryEntry] { store.visibleEntries }
+
+    var body: some View {
+        // 可见条目/最近观看/类型分组每次渲染只算一次并向下传：
+        // 此前各区块反复访问计算属性，全量过滤+分组+排序在
+        // 一次 body 里跑很多遍，库越大越卡。
+        let visibleEntries = visible
+        let identifiedEntries = store.identifiedEntries
+        let watching = store.continueWatching
+        let groups = store.genreGroups
+        // 失败数只算一次向下传：此前 header 每次渲染都全量
+        // 过滤 failedEntries。
+        let failedCount = store.failedEntries.count
+            + store.unrecognizedFiles.count
+        return NavigationStack {
+            Group {
+                if visibleEntries.isEmpty && identifiedEntries.isEmpty {
+                    emptyState(failedCount: failedCount)
+                } else {
+                    GeometryReader { geometry in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 30) {
+                                header(failedCount: failedCount)
+                                progressBanner
+                                if !watching.isEmpty {
+                                    continueWatchingSection(
+                                        watching,
+                                        screenWidth: geometry.size.width)
+                                }
+                                identifiedSection(
+                                    identifiedEntries,
+                                    screenWidth: geometry.size.width)
+                                genreSection(groups)
+                            }
+                            .padding(.bottom, 28)
+                        }
+                    }
+                }
+            }
+            .background(AppTheme.background.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+            .playerCover(item: $playbackRequest, store: store)
+        }
+        .immersiveStatusBar()
+    }
+
+    // MARK: 头部
+
+    private func header(failedCount: Int) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("媒体库")
+                .font(.system(size: 34, weight: .bold))
+                .foregroundStyle(.primary)
+            Spacer()
+            NavigationLink {
+                SearchView(embedded: true)
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .liquidGlass(in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("搜索")
+            Menu {
+                Picker("排序", selection: $sortOrder) {
+                    ForEach(LibrarySortOrder.allCases) { order in
+                        Label(order.title, systemImage: order.systemImage)
+                            .tag(order)
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .liquidGlass(in: Circle())
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("排序")
+            GlassCircleButton(systemImage: "arrow.clockwise") {
+                store.retryScraping()
+            }
+            .disabled(store.isScanning || store.isScraping)
+            .opacity(store.isScanning || store.isScraping ? 0.45 : 1)
+            .accessibilityLabel("刷新刮削")
+            NavigationLink {
+                FailedListView(embedded: true)
+            } label: {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .liquidGlass(in: Circle())
+                    .contentShape(Circle())
+                    .overlay(alignment: .topTrailing) {
+                        if failedCount > 0 {
+                            Text("\(failedCount)")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(.red))
+                                .offset(x: 4, y: -4)
+                        }
+                    }
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("刮削失败与未识别")
+        }
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 8)
+    }
+
+    @ViewBuilder
+    private var progressBanner: some View {
+        if store.isScanning || store.isScraping {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(store.progressText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+                Button("取消", role: .destructive) { store.cancelWork() }
+                    .font(.footnote)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .surfaceCard()
+            .padding(.horizontal, AppTheme.pagePadding)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        } else if !store.progressText.isEmpty {
+            Text(store.progressText)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, AppTheme.pagePadding)
+        }
+    }
+
+    private func emptyState(failedCount: Int) -> some View {
+        VStack(alignment: .leading, spacing: 24) {
+            header(failedCount: failedCount)
+            progressBanner
+            Spacer()
+            EmptyStateView(
+                systemImage: "film.stack",
+                title: store.entries.isEmpty
+                    ? "媒体库是空的" : "暂无刮削成功的影片",
+                message: store.entries.isEmpty
+                    ? "去「网盘」页勾选文件夹或视频，点「导入」即可增量导入并自动刮削。"
+                    : "只有封面、番号、信息全部一致且刮削成功的影片才显示在这里；未达标的点右上角失败入口处理。",
+                buttonTitle: "去选择目录",
+                buttonAction: { store.selectedTab = 2 })
+            Spacer()
+        }
+    }
+
+    // MARK: 最近观看
+
+    private func continueWatchingSection(
+        _ watching: [(entry: LibraryEntry, progress: PlaybackProgress)],
+        screenWidth: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeaderLink(title: "最近观看",
+                              count: watching.count) {
+                EntryGridView(title: "最近观看",
+                              entries: watching.map { $0.entry })
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                // LazyHStack：只创建可见卡片。此前普通 HStack
+                // 一次性创建全部条目视图并触发全部封面加载。
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(watching, id: \.entry.code) { item in
+                        Button {
+                            play(item.entry, progress: item.progress)
+                        } label: {
+                            continueWatchingCard(
+                                item.entry, item.progress,
+                                width: recentCardWidth(screenWidth))
+                        }
+                        .buttonStyle(PressScaleButtonStyle(scale: 0.98))
+                        .contextMenu {
+                            NavigationLink {
+                                DetailView(entry: item.entry)
+                            } label: {
+                                Label("查看详情", systemImage: "info.circle")
+                            }
+                            Button(role: .destructive) {
+                                store.clearProgress(code: item.entry.code)
+                            } label: {
+                                Label("清除播放进度", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+            }
+        }
+    }
+
+    private func play(_ entry: LibraryEntry, progress: PlaybackProgress?) {
+        let file = progress.flatMap { saved in
+            entry.files.first(where: { $0.id == saved.fileID })
+        } ?? entry.preferredPlayableFile
+        if let file {
+            playbackRequest = PlaybackRequest(code: entry.code, file: file)
+        }
+    }
+
+    private func recentCardWidth(_ screenWidth: CGFloat) -> CGFloat {
+        let fraction: CGFloat = screenWidth < 600 ? 0.84 : 0.60
+        return min(screenWidth * fraction, 560, screenWidth - 32)
+    }
+
+    /// 大卡按发售封面原生比例完整显示不裁切；中央播放钮、
+    /// 右下已看/总时长、底部进度条，下方标题 + 番号。
+    private func continueWatchingCard(_ entry: LibraryEntry,
+                                      _ progress: PlaybackProgress,
+                                      width: CGFloat) -> some View {
+        let playSize = max(48, min(60, width * 0.15))
+        return VStack(alignment: .leading, spacing: 8) {
+            CachedImageView(code: entry.code, urlString: entry.coverURL,
+                            cacheKey: entry.mainCoverCacheKey,
+                            mode: .fit, backdrop: AppTheme.background,
+                            maxPixelDimension: 1000,
+                            revision: store.coverRevision)
+                .frame(width: width,
+                       height: width / CoverLayout.releaseAspect)
+                .clipped()
+                .cornerRadius(max(10, min(14, width * 0.035)))
+                .overlay {
+                    Circle()
+                        .fill(Color.black.opacity(0.45))
+                        .frame(width: playSize, height: playSize)
+                        .overlay {
+                            Image(systemName: "play.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                        }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Text(progress.duration > 0
+                            ? "\(progress.positionText)/\(progress.durationText)"
+                            : progress.positionText)
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.55),
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .padding(8)
+                }
+                .overlay(alignment: .bottom) {
+                    if let fraction = progress.fraction {
+                        PlaybackProgressBar(fraction: fraction)
+                    }
+                }
+            Text(entry.displayTitle)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(entry.code)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: width, alignment: .leading)
+        .hitRect()
+    }
+
+    // MARK: 识别影片
+
+    private func identifiedSection(_ identifiedEntries: [LibraryEntry],
+                                   screenWidth: CGFloat) -> some View {
+        posterRowSection(title: "识别影片",
+                         entries: sortOrder.sorted(identifiedEntries),
+                         screenWidth: screenWidth) {
+            EntryGridView(title: "识别影片",
+                          entries: identifiedEntries,
+                          moveMode: .toFolder)
+        }
+    }
+
+    private func posterRowSection<Destination: View>(
+        title: String,
+        entries: [LibraryEntry],
+        screenWidth: CGFloat,
+        @ViewBuilder destination: @escaping () -> Destination
+    ) -> some View {
+        let cardWidth = max(screenWidth / 4.3, 76)
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeaderLink(title: title, count: entries.count,
+                              destination: destination)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(entries) { entry in
+                        NavigationLink {
+                            DetailView(entry: entry)
+                        } label: {
+                            PosterCell(
+                                entry: entry,
+                                progress: store.progress(for: entry.code),
+                                coverRevision: store.coverRevision)
+                                .equatable()
+                                .frame(width: cardWidth)
+                        }
+                        .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                        .contextMenu { posterContextMenu(entry) }
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func posterContextMenu(_ entry: LibraryEntry) -> some View {
+        if let file = entry.preferredPlayableFile {
+            Button {
+                playbackRequest = PlaybackRequest(code: entry.code, file: file)
+            } label: {
+                Label("播放", systemImage: "play.fill")
+            }
+        }
+        if store.progress(for: entry.code) != nil {
+            Button(role: .destructive) {
+                store.clearProgress(code: entry.code)
+            } label: {
+                Label("清除播放进度", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: 类型分类
+
+    private func genreSection(
+        _ groups: [(value: String, entries: [LibraryEntry])]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeaderLink(title: "类型分类", count: groups.count) {
+                TagListView(groups: groups)
+            }
+            if groups.isEmpty {
+                Text("暂无类型数据，重新刮削后会按影片类型自动分类。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, AppTheme.pagePadding)
+            } else {
+                // 横向固定四列等宽：此前自适应列宽每行 3 个且
+                // 胶囊大小不一、间距大；四列紧凑胶囊更整洁。
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(
+                        .flexible(), spacing: 8), count: 4),
+                    alignment: .leading, spacing: 8
+                ) {
+                    ForEach(groups.prefix(24), id: \.value) { group in
+                        NavigationLink {
+                            EntryGridView(title: group.value,
+                                          entries: group.entries)
+                        } label: {
+                            MetaCapsule(text: group.value,
+                                        count: group.entries.count,
+                                        compact: true)
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+            }
+        }
+    }
+}
+
+// MARK: - 海报卡
+
+/// 海报卡：竖版 2:3 格、圆角、右下评分角标、底部进度条；
+/// 竖版正面封面填满格子（无竖版图裁发售封面右半正面），
+/// 不留大黑边。下方番号粗体 + 标题次色两行。横滑与网格共用。
+struct PosterCell: View, Equatable {
+    let entry: LibraryEntry
+    var progress: PlaybackProgress?
+    /// 封面版本：进 Equatable 与图片 memoryKey，
+    /// 主封面换图后格子不被 equatable 跳过、旧图不残留。
+    var coverRevision: Int = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Color.clear
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .overlay {
+                    CachedImageView(
+                        code: entry.code, urlString: entry.posterURL,
+                        cacheKey: entry.posterCacheKey, mode: .fill,
+                        cropRightHalf: entry.posterNeedsRightHalfCrop,
+                        maxPixelDimension: 420,
+                        revision: coverRevision)
+                }
+                .clipped()
+                .cornerRadius(10)
+                // 不加逐格阴影：网格滚动时每格一次离屏渲染，
+                // 是海报墙掉帧的常见来源；圆角+底色已足够分层。
+                .overlay(alignment: .bottomTrailing) {
+                    if let rating = ratingText {
+                        RatingBadge(text: rating).padding(6)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if entry.hasSubtitles {
+                        Text("字幕")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(
+                                Color.black.opacity(0.55)))
+                            .padding(6)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let fraction = progress?.fraction {
+                        PlaybackProgressBar(fraction: fraction)
+                    }
+                }
+            Text(entry.code)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(entry.displayTitle)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // 点击热区严格等于格子本身：封面图 fill 溢出格子
+        // 左右时，溢出部分会抢相邻格子的触摸、让本格
+        // 热区看起来整体偏移（竖屏点第一张要点到最左边
+        // 才触发）。contentShape 锁定矩形热区，图片本身
+        // 在 CachedImageView 里关触摸，只作展示。
+        .contentShape(Rectangle())
+    }
+
+    private var ratingText: String? {
+        guard let rating = entry.metadata?.rating, !rating.isEmpty
+        else { return nil }
+        if let value = Double(rating) {
+            return String(format: "%.1f", value)
+        }
+        return rating
+    }
+}
+
+// MARK: - 分类列表 / 网格
+
+/// 全部类型列表：点一行进该类型影片网格。
+struct TagListView: View {
+    let groups: [(value: String, entries: [LibraryEntry])]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageTopBar(title: "类型分类",
+                       subtitle: "\(groups.count) 个类型")
+            List {
+                ForEach(groups, id: \.value) { group in
+                    NavigationLink {
+                        EntryGridView(title: group.value,
+                                      entries: group.entries)
+                    } label: {
+                        HStack {
+                            Text(group.value)
+                            Spacer()
+                            Text("\(group.entries.count) 部")
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                        .hitRect()
+                    }
+                    .listRowBackground(AppTheme.groupedCard)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+        }
+        .background(AppTheme.groupedBackground.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .immersiveStatusBar()
+    }
+}
+
+/// 网格页批量移动模式：none 不提供移动（类型/女优/最近观看）；
+/// toFolder 从识别影片/未归类未分组批量移动进未归类文件夹；
+/// inFolder 在文件夹内可移出回未分组或移动到其他文件夹。
+enum EntryGridMoveMode: Equatable {
+    case none
+    case toFolder
+    case inFolder(String)
+}
+
+/// 完整网格页（区块「>」点进来）：三列小卡，可排序、长按播放/
+/// 删除；「选择」进入多选模式，可勾选多部已导入影片批量删除
+/// （只删媒体库导入记录，不删 115 网盘源文件），moveMode
+/// 非 none 时还可批量移动到未归类文件夹/移出文件夹。
+struct EntryGridView: View {
+    @EnvironmentObject private var store: LibraryStore
+    let title: String
+    let entries: [LibraryEntry]
+    var moveMode: EntryGridMoveMode = .none
+    @State private var sortOrder: LibrarySortOrder = .recentlyAdded
+    @State private var playbackRequest: PlaybackRequest?
+    @State private var isSelecting = false
+    @State private var selectedCodes: Set<String> = []
+    @State private var showDeleteConfirm = false
+    @State private var singleDeleteCode: String?
+    @State private var showMovePicker = false
+    @State private var showBatchLeadAlert = false
+    @State private var batchLeadName = ""
+    @State private var showCreateFolder = false
+    @State private var newFolderName = ""
+    @State private var moveMessage: String?
+    // 子文件夹新建/重命名/删除（文件夹页内）。
+    @State private var showCreateSubfolder = false
+    @State private var subfolderName = ""
+    @State private var renameSubfolderTarget: UncategorizedFolder?
+    @State private var renameSubfolderText = ""
+    @State private var deleteSubfolderTarget: UncategorizedFolder?
+
+    private let columns = Array(
+        repeating: GridItem(.flexible(), spacing: 12), count: 3)
+
+    /// 传入的是进入页面时的快照；按番号映射到 store 最新条目：
+    /// 删除后立即从网格消失，详情里改的主封面等更新返回即
+    /// 生效，不用退出重进。
+    private var displayedEntries: [LibraryEntry] {
+        // 移动后立即从当前网格消失：toFolder 只留未分组的，
+        // inFolder 只留还在该文件夹的。
+        sortOrder.sorted(entries.compactMap {
+            store.entry(code: $0.code)
+        }.filter { entry in
+            switch moveMode {
+            case .none:
+                return true
+            case .toFolder:
+                return entry.uncategorizedFolderID == nil
+            case .inFolder(let folderID):
+                return entry.uncategorizedFolderID == folderID
+            }
+        })
+    }
+
+    private var canDelete: Bool {
+        !store.isScanning && !store.isScraping
+    }
+
+    var body: some View {
+        let displayed = displayedEntries
+        return VStack(spacing: 0) {
+            PageTopBar(
+                title: isSelecting
+                    ? "已选 \(selectedCodes.count) 部" : title,
+                subtitle: isSelecting
+                    ? nil : "\(displayed.count) 部") {
+                if isSelecting {
+                    Button("取消") {
+                        withAnimation(AppAnimation.standard) {
+                            exitSelection()
+                        }
+                    }
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .hitRect()
+                } else {
+                    HStack(spacing: 4) {
+                        Button("选择") {
+                            withAnimation(AppAnimation.standard) {
+                                isSelecting = true
+                                selectedCodes = []
+                            }
+                        }
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .hitRect()
+                        .disabled(displayed.isEmpty || !canDelete)
+                        .opacity(displayed.isEmpty || !canDelete
+                                 ? 0.45 : 1)
+                        Menu {
+                            Picker("排序", selection: $sortOrder) {
+                                ForEach(LibrarySortOrder.allCases) { order in
+                                    Label(order.title,
+                                          systemImage: order.systemImage)
+                                        .tag(order)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 16,
+                                              weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 44, height: 44)
+                                .hitRect()
+                        }
+                        .accessibilityLabel("排序")
+                    }
+                }
+            }
+            if case .inFolder(let folderID) = moveMode {
+                BatchFrameCoverBar(folderID: folderID)
+                    .padding(.horizontal, AppTheme.pagePadding)
+                    .padding(.top, 12)
+            }
+            ScrollView {
+            if case .inFolder(let folderID) = moveMode {
+                subfoldersSection(parentID: folderID)
+            }
+            if displayed.isEmpty {
+                EmptyStateView(systemImage: "film.stack", title: "暂无影片")
+            } else {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(displayed) { entry in
+                        if isSelecting {
+                            Button {
+                                toggleSelection(entry.code)
+                            } label: {
+                                selectableCell(entry)
+                            }
+                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                        } else {
+                            NavigationLink {
+                                DetailView(entry: entry)
+                            } label: {
+                                PosterCell(
+                                    entry: entry,
+                                    progress: store.progress(
+                                        for: entry.code),
+                                    coverRevision: store.coverRevision)
+                                    .equatable()
+                            }
+                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                            .contextMenu {
+                                if let file = entry.preferredPlayableFile {
+                                    Button {
+                                        playbackRequest = PlaybackRequest(
+                                            code: entry.code, file: file)
+                                    } label: {
+                                        Label("播放",
+                                              systemImage: "play.fill")
+                                    }
+                                }
+                                Button(role: .destructive) {
+                                    singleDeleteCode = entry.code
+                                } label: {
+                                    Label("删除此影片",
+                                          systemImage: "trash")
+                                }
+                                .disabled(!canDelete)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.top, 16)
+                .padding(.bottom, isSelecting ? 96 : 28)
+            }
+            }
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+        // 与根页统一隐藏系统导航栏、自绘等高顶栏：
+        // push 进来内容不再被导航栏顶下移。
+        .toolbar(.hidden, for: .navigationBar)
+        .animation(AppAnimation.standard, value: isSelecting)
+        .animation(AppAnimation.standard,
+                   value: displayed.map { $0.code })
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting {
+                selectionBar(displayed)
+            }
+        }
+        .confirmationDialog(
+            "删除所选 \(selectedCodes.count) 部影片？",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("删除所选影片", role: .destructive) {
+                store.deleteEntries(codes: selectedCodes)
+                exitSelection()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只删除媒体库里的导入记录、播放进度与本地封面，"
+                 + "不会删除 115 网盘里的源文件；之后重新导入"
+                 + "同一文件还会再进来。")
+        }
+        .confirmationDialog(
+            "删除这部影片？",
+            isPresented: Binding(
+                get: { singleDeleteCode != nil },
+                set: { if !$0 { singleDeleteCode = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除此影片", role: .destructive) {
+                if let code = singleDeleteCode {
+                    store.deleteEntries(codes: [code])
+                }
+                singleDeleteCode = nil
+            }
+            Button("取消", role: .cancel) { singleDeleteCode = nil }
+        } message: {
+            Text("只删除媒体库导入记录，不会删除 115 网盘源文件。")
+        }
+        .alert("批量修改主演女优", isPresented: $showBatchLeadAlert) {
+            TextField("主演女优名字", text: $batchLeadName)
+            Button("保存并归类") {
+                let changed = store.batchSetLeadActress(
+                    codes: selectedCodes, name: batchLeadName)
+                let name = batchLeadName.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                exitSelection()
+                moveMessage = changed > 0
+                    ? "已把 \(changed) 部主演改为「\(name)」，"
+                        + "已自动按该女优归类。"
+                    : "名字为空，未修改。"
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("所选 \(selectedCodes.count) 部统一改主演，"
+                 + "保存后自动按新女优归类；同步/核对刮削"
+                 + "不会覆盖手动主演。")
+        }
+        .background(movePickerDialog)
+        .playerCover(item: $playbackRequest, store: store)
+        .immersiveStatusBar()
+    }
+
+    /// 文件夹页子文件夹区：新建/进入/重命名/删除子
+    /// 文件夹（可多级），计数含更深层级。
+    @ViewBuilder
+    private func subfoldersSection(parentID: String) -> some View {
+        let children = store.childUncategorizedFolders(of: parentID)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("子文件夹")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button {
+                    subfolderName = ""
+                    showCreateSubfolder = true
+                } label: {
+                    Label("新建子文件夹",
+                          systemImage: "folder.badge.plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .liquidGlass(in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .foregroundStyle(.primary)
+            }
+            if !children.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(children.enumerated()),
+                            id: \.element.id) { index, folder in
+                        if index > 0 {
+                            Divider().padding(.leading, 58)
+                        }
+                        NavigationLink {
+                            EntryGridView(
+                                title: folder.name,
+                                entries: store
+                                    .entriesInUncategorizedFolder(
+                                        folder.id),
+                                moveMode: .inFolder(folder.id))
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(
+                                        AppTheme.folderBlue)
+                                    .frame(width: 34)
+                                Text(folder.name)
+                                    .font(.system(
+                                        size: 17, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("\(store.uncategorizedFolderEntryCount(folder.id)) 部")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                renameSubfolderText = folder.name
+                                renameSubfolderTarget = folder
+                            } label: {
+                                Label("重命名",
+                                      systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                deleteSubfolderTarget = folder
+                            } label: {
+                                Label("删除文件夹",
+                                      systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .groupedCard()
+            }
+        }
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 16)
+        .alert("新建子文件夹", isPresented: $showCreateSubfolder) {
+            TextField("文件夹名字", text: $subfolderName)
+            Button("新建") {
+                if store.createUncategorizedFolder(
+                    name: subfolderName,
+                    parentID: parentID) == nil {
+                    moveMessage = "名字为空或同级已有同名文件夹。"
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("重命名文件夹", isPresented: Binding(
+            get: { renameSubfolderTarget != nil },
+            set: { if !$0 { renameSubfolderTarget = nil } })
+        ) {
+            TextField("文件夹名字", text: $renameSubfolderText)
+            Button("保存") {
+                if let target = renameSubfolderTarget,
+                   !store.renameUncategorizedFolder(
+                       id: target.id,
+                       name: renameSubfolderText) {
+                    moveMessage = "名字为空或同级已有同名文件夹，"
+                        + "未改名。"
+                }
+                renameSubfolderTarget = nil
+            }
+            Button("取消", role: .cancel) {
+                renameSubfolderTarget = nil
+            }
+        }
+        .confirmationDialog(
+            "删除文件夹「\(deleteSubfolderTarget?.name ?? "")」？",
+            isPresented: Binding(
+                get: { deleteSubfolderTarget != nil },
+                set: { if !$0 { deleteSubfolderTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除文件夹", role: .destructive) {
+                if let target = deleteSubfolderTarget {
+                    store.deleteUncategorizedFolder(id: target.id)
+                }
+                deleteSubfolderTarget = nil
+            }
+            Button("取消", role: .cancel) {
+                deleteSubfolderTarget = nil
+            }
+        } message: {
+            Text("里面影片与子文件夹只上移一级，"
+                 + "不删影片，不动 115 源文件。")
+        }
+    }
+
+    private func selectableCell(_ entry: LibraryEntry) -> some View {
+        let selected = selectedCodes.contains(entry.code)
+        return PosterCell(entry: entry,
+                          progress: store.progress(for: entry.code),
+                          coverRevision: store.coverRevision)
+            .equatable()
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: selected
+                      ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(selected
+                                     ? Color.accentColor : .white)
+                    .background(Circle().fill(
+                        Color.black.opacity(selected ? 0 : 0.35)))
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+            .opacity(selected ? 1 : 0.72)
+            .hitRect()
+    }
+
+    private func selectionBar(_ displayed: [LibraryEntry]) -> some View {
+        HStack(spacing: 12) {
+            Button(selectedCodes.count == displayed.count
+                   ? "取消全选" : "全选") {
+                selectedCodes = selectedCodes.count == displayed.count
+                    ? [] : Set(displayed.map { $0.code })
+            }
+            .font(.system(size: 16, weight: .medium))
+            Spacer()
+            if moveMode != .none {
+                Button {
+                    showMovePicker = true
+                } label: {
+                    Label("移动（\(selectedCodes.count)）",
+                          systemImage: "folder")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .disabled(selectedCodes.isEmpty)
+                .opacity(selectedCodes.isEmpty ? 0.45 : 1)
+            }
+            Button {
+                batchLeadName = ""
+                showBatchLeadAlert = true
+            } label: {
+                Label("改主演（\(selectedCodes.count)）",
+                      systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.system(size: 16, weight: .semibold))
+            }
+            .disabled(selectedCodes.isEmpty)
+            .opacity(selectedCodes.isEmpty ? 0.45 : 1)
+            Button(role: .destructive) {
+                showDeleteConfirm = true
+            } label: {
+                Label("删除（\(selectedCodes.count)）",
+                      systemImage: "trash")
+                    .font(.system(size: 16, weight: .semibold))
+            }
+            .disabled(selectedCodes.isEmpty || !canDelete)
+            .opacity(selectedCodes.isEmpty ? 0.45 : 1)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(.ultraThinMaterial)
+    }
+
+    /// 批量移动目标选择：未归类各文件夹 + 新建文件夹；
+    /// 在文件夹内时另有「移出文件夹」。
+    @ViewBuilder
+    private var movePickerDialog: some View {
+        EmptyView()
+            .confirmationDialog(
+                "移动所选 \(selectedCodes.count) 部到",
+                isPresented: $showMovePicker,
+                titleVisibility: .visible
+            ) {
+                ForEach(store.uncategorizedFolders) { folder in
+                    if moveMode != .inFolder(folder.id) {
+                        // 带完整路径，区分不同父级下的同名
+                        // 子文件夹，可直接移动进子文件夹。
+                        Button(store.uncategorizedFolderPathName(
+                            folder.id)) {
+                            performMove(
+                                to: folder.id,
+                                folderName: store
+                                    .uncategorizedFolderPathName(
+                                        folder.id))
+                        }
+                    }
+                }
+                Button("新建文件夹…") {
+                    newFolderName = ""
+                    showCreateFolder = true
+                }
+                if case .inFolder = moveMode {
+                    Button("移出文件夹") {
+                        performMove(to: nil, folderName: nil)
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只是本地归类，不动 115 源文件与刮削数据。")
+            }
+            .alert("新建文件夹", isPresented: $showCreateFolder) {
+                TextField("文件夹名字", text: $newFolderName)
+                Button("新建并移动") {
+                    // 在文件夹内新建时建为当前文件夹的子
+                    // 文件夹；其余情况建顶层文件夹。
+                    var parentID: String? = nil
+                    if case .inFolder(let folderID) = moveMode {
+                        parentID = folderID
+                    }
+                    if let folder = store.createUncategorizedFolder(
+                        name: newFolderName, parentID: parentID) {
+                        performMove(
+                            to: folder.id,
+                            folderName: store
+                                .uncategorizedFolderPathName(
+                                    folder.id))
+                    } else {
+                        moveMessage = "名字为空或同级已有同名"
+                            + "文件夹，未移动。"
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("提示", isPresented: Binding(
+                get: { moveMessage != nil },
+                set: { if !$0 { moveMessage = nil } })
+            ) {
+                Button("好", role: .cancel) { moveMessage = nil }
+            } message: {
+                Text(moveMessage ?? "")
+            }
+    }
+
+    private func performMove(to folderID: String?,
+                             folderName: String?) {
+        let moved = store.moveEntries(
+            codes: selectedCodes, toUncategorizedFolder: folderID)
+        exitSelection()
+        moveMessage = folderName.map {
+            "已移动 \(moved) 部到文件夹「\($0)」。"
+        } ?? "已移出文件夹 \(moved) 部。"
+    }
+
+    private func toggleSelection(_ code: String) {
+        withAnimation(AppAnimation.quick) {
+            if selectedCodes.contains(code) {
+                selectedCodes.remove(code)
+            } else {
+                selectedCodes.insert(code)
+            }
+        }
+    }
+
+    private func exitSelection() {
+        isSelecting = false
+        selectedCodes = []
+    }
+}
+
+// MARK: - 未归类
+
+/// 「批量截高清帧封面」按钮+进度：未归类主页截全部
+/// 未归类（含文件夹内），文件夹页只截该文件夹。
+/// 手动触发，不自动跑；运行中显示第几部/共几部与取消。
+struct BatchFrameCoverBar: View {
+    @EnvironmentObject private var store: LibraryStore
+    var folderID: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                store.startBatchFrameCovers(folderID: folderID)
+            } label: {
+                Label(store.isBatchFrameCoverRunning
+                      ? "正在批量截高清帧…"
+                      : "批量截高清帧封面",
+                      systemImage: "photo.on.rectangle.angled")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .liquidGlass(in: RoundedRectangle(
+                        cornerRadius: 16, style: .continuous))
+                    .hitRect()
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .foregroundStyle(.primary)
+            .disabled(store.isBatchFrameCoverRunning)
+            .opacity(store.isBatchFrameCoverRunning ? 0.55 : 1)
+            if let text = store.batchFrameCoverProgressText {
+                HStack(spacing: 8) {
+                    if store.isBatchFrameCoverRunning {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(text)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                    Spacer()
+                    if store.isBatchFrameCoverRunning {
+                        Button("取消", role: .destructive) {
+                            store.cancelBatchFrameCovers()
+                        }
+                        .font(.footnote)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 未归类页（底部第二标签）：未识别影片（文件名兜底/
+/// 未刮削/刮削失败）批量导入后自动都在这里；可新建
+/// 本地文件夹把影片批量移动进去归类（识别影片列表里
+/// 也能批量移动过来），点「批量截高清帧封面」手动
+/// 批量截帧作封面。
+struct UncategorizedView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @State private var showCreateFolder = false
+    @State private var newFolderName = ""
+    @State private var renameTarget: UncategorizedFolder?
+    @State private var renameText = ""
+    @State private var deleteTarget: UncategorizedFolder?
+    @State private var folderMessage: String?
+    @State private var subfolderParent: UncategorizedFolder?
+    @State private var subfolderName = ""
+
+    var body: some View {
+        let ungrouped = store.uncategorizedUngroupedEntries
+        // 主页只列顶层文件夹，子文件夹进文件夹页里看。
+        let folders = store.rootUncategorizedFolders
+        return NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 26) {
+                    header
+                    BatchFrameCoverBar()
+                        .padding(.horizontal, AppTheme.pagePadding)
+                    if folders.isEmpty && ungrouped.isEmpty {
+                        EmptyStateView(
+                            systemImage: "tray",
+                            title: "没有未归类的影片",
+                            message: "未识别的影片会出现在这里，"
+                                + "可新建文件夹把它们归类。")
+                            .padding(.top, 40)
+                    }
+                    if !folders.isEmpty {
+                        foldersSection(folders)
+                    }
+                    if !ungrouped.isEmpty {
+                        ungroupedSection(ungrouped)
+                    }
+                }
+                .padding(.bottom, 28)
+            }
+            .background(AppTheme.background.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .immersiveStatusBar()
+        .alert("新建文件夹", isPresented: $showCreateFolder) {
+            TextField("文件夹名字", text: $newFolderName)
+            Button("新建") {
+                if store.createUncategorizedFolder(
+                    name: newFolderName) == nil {
+                    folderMessage = "名字为空或已有同名文件夹。"
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("重命名文件夹", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } })
+        ) {
+            TextField("文件夹名字", text: $renameText)
+            Button("保存") {
+                if let target = renameTarget,
+                   !store.renameUncategorizedFolder(
+                       id: target.id, name: renameText) {
+                    folderMessage = "名字为空或已有同名文件夹，"
+                        + "未改名。"
+                }
+                renameTarget = nil
+            }
+            Button("取消", role: .cancel) { renameTarget = nil }
+        }
+        .confirmationDialog(
+            "删除文件夹「\(deleteTarget?.name ?? "")」？",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除文件夹", role: .destructive) {
+                if let target = deleteTarget {
+                    store.deleteUncategorizedFolder(id: target.id)
+                }
+                deleteTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("里面影片只移回未分组，子文件夹上移为"
+                 + "顶层，不删影片，不动 115 源文件。")
+        }
+        .alert("新建子文件夹", isPresented: Binding(
+            get: { subfolderParent != nil },
+            set: { if !$0 { subfolderParent = nil } })
+        ) {
+            TextField("文件夹名字", text: $subfolderName)
+            Button("新建") {
+                if let parent = subfolderParent,
+                   store.createUncategorizedFolder(
+                       name: subfolderName,
+                       parentID: parent.id) == nil {
+                    folderMessage = "名字为空或同级已有同名文件夹。"
+                }
+                subfolderParent = nil
+            }
+            Button("取消", role: .cancel) {
+                subfolderParent = nil
+            }
+        }
+        .alert("提示", isPresented: Binding(
+            get: { folderMessage != nil },
+            set: { if !$0 { folderMessage = nil } })
+        ) {
+            Button("好", role: .cancel) { folderMessage = nil }
+        } message: {
+            Text(folderMessage ?? "")
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("未归类")
+                .font(.system(size: 34, weight: .bold))
+                .foregroundStyle(.primary)
+            Text("\(store.uncategorizedCount)")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                newFolderName = ""
+                showCreateFolder = true
+            } label: {
+                Label("新建文件夹", systemImage: "folder.badge.plus")
+                    .font(.system(size: 15, weight: .semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .liquidGlass(in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 8)
+    }
+
+    private func foldersSection(
+        _ folders: [UncategorizedFolder]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("文件夹")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, AppTheme.pagePadding)
+            VStack(spacing: 0) {
+                ForEach(Array(folders.enumerated()),
+                        id: \.element.id) { index, folder in
+                    if index > 0 {
+                        Divider().padding(.leading, 58)
+                    }
+                    NavigationLink {
+                        EntryGridView(
+                            title: folder.name,
+                            entries: store
+                                .entriesInUncategorizedFolder(folder.id),
+                            moveMode: .inFolder(folder.id))
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 22))
+                                .foregroundStyle(AppTheme.folderBlue)
+                                .frame(width: 34)
+                            Text(folder.name)
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(store.uncategorizedFolderEntryCount(folder.id)) 部")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            subfolderName = ""
+                            subfolderParent = folder
+                        } label: {
+                            Label("新建子文件夹",
+                                  systemImage: "folder.badge.plus")
+                        }
+                        Button {
+                            renameText = folder.name
+                            renameTarget = folder
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            deleteTarget = folder
+                        } label: {
+                            Label("删除文件夹", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .groupedCard()
+            .padding(.horizontal, AppTheme.pagePadding)
+        }
+    }
+
+    private func ungroupedSection(
+        _ ungrouped: [LibraryEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeaderLink(title: "未分组",
+                              count: ungrouped.count) {
+                EntryGridView(title: "未归类",
+                              entries: ungrouped,
+                              moveMode: .toFolder)
+            }
+            Text("点右上角进入列表，「选择」后可批量移动到文件夹。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, AppTheme.pagePadding)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(ungrouped) { entry in
+                        NavigationLink {
+                            DetailView(entry: entry)
+                        } label: {
+                            PosterCell(
+                                entry: entry,
+                                progress: store.progress(
+                                    for: entry.code),
+                                coverRevision: store.coverRevision)
+                                .equatable()
+                                .frame(width: 110)
+                        }
+                        .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+            }
+        }
+    }
+}
+
+// MARK: - 搜索
+
+/// 搜索页（媒体库右上角搜索钮打开）：搜番号、标题、主演女优、类型。
+/// embedded=true 时由外层导航栈承载（媒体库内 push）。
+struct SearchView: View {
+    @EnvironmentObject private var store: LibraryStore
+    var embedded: Bool = false
+    @State private var searchText = ""
+
+    private let columns = Array(
+        repeating: GridItem(.flexible(), spacing: 12), count: 3)
+
+    private var filtered: [LibraryEntry] {
+        let keyword = searchText.trimmingCharacters(in: .whitespaces)
+        let visibleEntries = store.visibleEntries
+        guard !keyword.isEmpty else { return visibleEntries }
+        return visibleEntries.filter { entry in
+            entry.code.localizedCaseInsensitiveContains(keyword)
+                || entry.displayTitle.localizedCaseInsensitiveContains(keyword)
+                || (entry.effectiveLeadActress?
+                    .localizedCaseInsensitiveContains(keyword) ?? false)
+                || (entry.metadata?.tags.contains {
+                    $0.localizedCaseInsensitiveContains(keyword)
+                } ?? false)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if embedded {
+                content
+            } else {
+                NavigationStack { content }
+            }
+        }
+        .immersiveStatusBar()
+    }
+
+    private var content: some View {
+        let results = filtered
+        return VStack(spacing: 0) {
+            PageTopBar(title: "搜索",
+                       subtitle: "\(results.count) 部")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜索番号、标题、女优", text: $searchText)
+                    .foregroundStyle(.primary)
+                    .autocorrectionDisabled()
+                if !searchText.isEmpty {
+                    Button {
+                        withAnimation(AppAnimation.fade) {
+                            searchText = ""
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .hitRect()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(AppTheme.fillBackground,
+                        in: RoundedRectangle(cornerRadius: 12,
+                                             style: .continuous))
+            .padding(.horizontal, AppTheme.pagePadding)
+            .padding(.bottom, 6)
+            ScrollView {
+                if results.isEmpty {
+                    EmptyStateView(
+                        systemImage: "magnifyingglass",
+                        title: "没有符合条件的影片",
+                        message: "试试番号、标题或女优名字的一部分。")
+                } else {
+                    LazyVGrid(columns: columns, spacing: 18) {
+                        ForEach(results) { entry in
+                            NavigationLink {
+                                DetailView(entry: entry)
+                            } label: {
+                                PosterCell(
+                                    entry: entry,
+                                    progress: store.progress(for: entry.code),
+                                coverRevision: store.coverRevision)
+                                    .equatable()
+                            }
+                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                        }
+                    }
+                    .padding(AppTheme.pagePadding)
+                    .padding(.bottom, 12)
+                }
+            }
+            .animation(AppAnimation.standard,
+                       value: results.map { $0.code })
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+// MARK: - 失败列表
+
+/// 刮削失败 + 未识别番号文件。入口在媒体库右上角（带角标）。
+/// 可重试全部、逐条修改匹配；embedded 时由外层导航栈承载。
+struct FailedListView: View {
+    @EnvironmentObject private var store: LibraryStore
+    var embedded: Bool = false
+    @State private var matchTarget: MatchEditTarget?
+    @State private var showClearConfirm = false
+
+    var body: some View {
+        Group {
+            if embedded {
+                content
+            } else {
+                NavigationStack { content }
+            }
+        }
+        .immersiveStatusBar()
+    }
+
+    private var content: some View {
+        let failed = store.failedEntries
+        return VStack(spacing: 0) {
+            PageTopBar(
+                title: "失败与未识别",
+                subtitle: "\(failed.count + store.unrecognizedFiles.count) 项待处理")
+            ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if failed.isEmpty
+                    && store.unrecognizedFiles.isEmpty {
+                    EmptyStateView(
+                        systemImage: "checkmark.circle",
+                        title: "没有失败项",
+                        message: "全部影片都已刮削达标并进入媒体库。")
+                }
+                if !failed.isEmpty {
+                    retryCard
+                    failedSection
+                }
+                if !store.unrecognizedFiles.isEmpty {
+                    unrecognizedSection
+                }
+                if !failed.isEmpty
+                    || !store.unrecognizedFiles.isEmpty {
+                    clearCard
+                }
+            }
+            .padding(.horizontal, AppTheme.pagePadding)
+            .padding(.top, 14)
+            .padding(.bottom, 32)
+        }
+        }
+        .background(AppTheme.groupedBackground.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $matchTarget) { target in
+            MatchEditView(target: target)
+                .environmentObject(store)
+                .liquidGlassSheet()
+                .statusBarHidden(false)
+                .persistentSystemOverlays(.automatic)
+        }
+        .confirmationDialog(
+            "清除失败列表？",
+            isPresented: $showClearConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("清除全部失败项", role: .destructive) {
+                store.clearFailedList()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除全部未达标条目与未识别文件，媒体库里已达标的影片不受影响，网盘原文件也不会删。")
+        }
+    }
+
+    private var clearCard: some View {
+        Button(role: .destructive) {
+            showClearConfirm = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "trash")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("清除失败列表")
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Text("\(store.failedEntries.count + store.unrecognizedFiles.count) 项")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.red)
+            .padding(16)
+            .frame(maxWidth: .infinity)
+            .groupedCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+        .disabled(store.isScraping || store.isScanning)
+    }
+
+    private var retryCard: some View {
+        Button {
+            store.retryScraping()
+        } label: {
+            HStack(spacing: 10) {
+                if store.isScraping || store.isScanning {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                Text(store.isScraping ? "正在重试…" : "重试全部未达标项")
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Text("\(store.failedEntries.count) 部")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.primary)
+            .padding(16)
+            .frame(maxWidth: .infinity)
+            .groupedCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+        .disabled(store.isScraping || store.isScanning)
+    }
+
+    private var failedSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("未达标（\(store.failedEntries.count)）")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+            VStack(spacing: 0) {
+                ForEach(Array(store.failedEntries.enumerated()),
+                        id: \.element.id) { index, entry in
+                    if index > 0 { Divider().padding(.leading, 16) }
+                    failedRow(entry)
+                }
+            }
+            .groupedCard()
+        }
+    }
+
+    private func failedRow(_ entry: LibraryEntry) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(entry.code)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.primary)
+                if entry.manuallyMatched {
+                    Text("手动匹配")
+                        .font(.caption2.bold())
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.14),
+                                    in: Capsule())
+                }
+                Spacer()
+                NavigationLink {
+                    DetailView(entry: entry)
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("详情").font(.footnote)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.bold())
+                    }
+                    .frame(minWidth: 56, minHeight: 36)
+                    .hitRect()
+                }
+                .buttonStyle(.plain)
+            }
+            Text(failureReason(entry))
+                .font(.footnote)
+                .foregroundStyle(.red)
+            if let name = entry.files.first?.name {
+                Text(name)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Button("修改匹配") { matchTarget = .entry(entry) }
+                .font(.footnote)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func failureReason(_ entry: LibraryEntry) -> String {
+        if case .failed(let message) = entry.state {
+            return message
+        }
+        if entry.metadata == nil {
+            return "尚未刮削成功"
+        }
+        return "封面缺失或番号不一致，未进入影片库"
+    }
+
+    private var unrecognizedSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("未识别番号的文件（\(store.unrecognizedFiles.count)）")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+            VStack(spacing: 0) {
+                ForEach(Array(store.unrecognizedFiles.enumerated()),
+                        id: \.element.id) { index, file in
+                    if index > 0 { Divider().padding(.leading, 16) }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(file.name)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Text("文件名里没找到番号，可手动填番号刮削，或改名成 ABC-123.mp4 这类格式后重新扫描。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("修改匹配") {
+                            matchTarget = .unrecognized(file)
+                        }
+                        .font(.footnote)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .padding(.top, 2)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .groupedCard()
+        }
+    }
+}
+
+// MARK: - 排序
+
+enum LibrarySortOrder: String, CaseIterable, Identifiable {
+    case recentlyAdded
+    case releaseDate
+    case rating
+    case code
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recentlyAdded: return "添加时间"
+        case .releaseDate: return "发行日期"
+        case .rating: return "评分"
+        case .code: return "番号"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .recentlyAdded: return "clock"
+        case .releaseDate: return "calendar"
+        case .rating: return "star"
+        case .code: return "textformat.abc"
+        }
+    }
+
+    func sorted(_ entries: [LibraryEntry]) -> [LibraryEntry] {
+        switch self {
+        case .recentlyAdded:
+            return entries.sorted {
+                ($0.metadata?.scrapedAt ?? Date.distantPast)
+                    > ($1.metadata?.scrapedAt ?? Date.distantPast)
+            }
+        case .releaseDate:
+            return entries.sorted {
+                ($0.metadata?.releaseDate ?? "")
+                    > ($1.metadata?.releaseDate ?? "")
+            }
+        case .rating:
+            // 评分只解析一次：此前每次比较都 Double(String)。
+            return entries
+                .map { (entry: $0,
+                        rating: Double($0.metadata?.rating ?? "") ?? 0) }
+                .sorted { $0.rating > $1.rating }
+                .map { $0.entry }
+        case .code:
+            return entries.sorted { $0.code < $1.code }
+        }
+    }
+}
+
+// MARK: - 女优
+
+/// 分类维度：只按主演女优（每部第一位），男优/导演/配角不进分类。
+enum CategoryDimension: String, CaseIterable, Identifiable {
+    case actress
+
+    var id: String { rawValue }
+    var title: String { "女优" }
+    var systemImage: String { "person.crop.rectangle" }
+
+    func values(for entry: LibraryEntry) -> [String] {
+        entry.effectiveLeadActress.map { [$0] } ?? []
+    }
+
+    /// 主演女优 -> 影片，按数量降序。
+    func groups(from entries: [LibraryEntry])
+        -> [(value: String, entries: [LibraryEntry])] {
+        var grouped: [String: [LibraryEntry]] = [:]
+        for entry in entries {
+            for value in values(for: entry) where !value.isEmpty {
+                grouped[value, default: []].append(entry)
+            }
+        }
+        return grouped.map { (value: $0.key, entries: $0.value) }
+            .sorted {
+                $0.entries.count != $1.entries.count
+                    ? $0.entries.count > $1.entries.count
+                    : $0.value < $1.value
+            }
+    }
+}
+
+/// 女优页：大标题 + 右侧搜索圆钮；三列真大头照 + 名字 + 部数。
+/// 只显示主演女优，点头像进该女优影片页。
+struct ActressGridView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @State private var showSearch = false
+    @State private var searchText = ""
+
+    private let columns = Array(
+        repeating: GridItem(.flexible(), spacing: 14), count: 3)
+
+    private var groups: [(value: String, entries: [LibraryEntry])] {
+        let all = store.actressGroups
+        let keyword = searchText.trimmingCharacters(in: .whitespaces)
+        guard showSearch, !keyword.isEmpty else { return all }
+        return all.filter {
+            $0.value.localizedCaseInsensitiveContains(keyword)
+        }
+    }
+
+    var body: some View {
+        let actressGroups = groups
+        return VStack(alignment: .leading, spacing: 0) {
+            header
+            if store.isRefreshingActressInfo {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在补齐女优头像…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.top, 10)
+            }
+            if showSearch {
+                searchField
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            if actressGroups.isEmpty {
+                Spacer()
+                EmptyStateView(
+                    systemImage: "person.crop.rectangle",
+                    title: searchText.isEmpty
+                        ? "暂无女优分类" : "没有符合条件的女优",
+                    message: "刮削成功后会自动按主演女优聚合到这里。")
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 22) {
+                        ForEach(actressGroups, id: \.value) { group in
+                            NavigationLink {
+                                CategoryEntriesView(dimension: .actress,
+                                                    value: group.value)
+                            } label: {
+                                actressCell(group)
+                            }
+                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                        }
+                    }
+                    .padding(.horizontal, AppTheme.pagePadding)
+                    .padding(.top, 18)
+                    .padding(.bottom, 28)
+                }
+                .animation(AppAnimation.standard,
+                           value: actressGroups.map { $0.value })
+            }
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .animation(AppAnimation.standard, value: showSearch)
+        .immersiveStatusBar()
+    }
+
+    private func actressCell(
+        _ group: (value: String, entries: [LibraryEntry])
+    ) -> some View {
+        VStack(spacing: 8) {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    ActressAvatarView(
+                        name: group.value,
+                        avatarURL: group.entries
+                            .compactMap { $0.metadata?.leadActressAvatarURL }
+                            .first { !$0.isEmpty })
+                }
+                .clipped()
+                .cornerRadius(12)
+            Text(group.value)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+            Text("\(group.entries.count) 部")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        // 头像图关了触摸（防溢出抢相邻格），整格加矩形
+        // 热区：点头像/名字/部数任意处都进该女优页。
+        .hitRect()
+    }
+
+    private var header: some View {
+        HStack(alignment: .center) {
+            Text("女优")
+                .font(.system(size: 34, weight: .bold))
+                .foregroundStyle(.primary)
+            Spacer()
+            GlassCircleButton(systemImage: showSearch
+                              ? "xmark" : "magnifyingglass") {
+                withAnimation(AppAnimation.fade) {
+                    showSearch.toggle()
+                    if !showSearch { searchText = "" }
+                }
+            }
+            .accessibilityLabel(showSearch ? "关闭搜索" : "搜索女优")
+        }
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 8)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("搜索女优名字", text: $searchText)
+                .foregroundStyle(.primary)
+                .autocorrectionDisabled()
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(AppTheme.fillBackground,
+                    in: RoundedRectangle(cornerRadius: 12,
+                                         style: .continuous))
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 14)
+    }
+}
+
+/// 某位主演女优的影片网格：复用完整网格页（排序/长按播放/
+/// 多选删除一致），条目按主演女优过滤后传入。
+struct CategoryEntriesView: View {
+    @EnvironmentObject private var store: LibraryStore
+    let dimension: CategoryDimension
+    let value: String
+
+    var body: some View {
+        EntryGridView(
+            title: value,
+            entries: store.actressGroups
+                .first(where: { $0.value == value })?.entries ?? [])
+            .immersiveStatusBar()
+    }
+}

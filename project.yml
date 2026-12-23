@@ -1,0 +1,118 @@
+name: MediaPlayer
+options:
+  bundleIdPrefix: com.av115
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+  generateEmptyDirectories: true
+packages:
+  VLCKit:
+    url: https://github.com/videolan/vlckit
+    branch: master
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    # 2.0.0（构建 200）：登录方式改版，首次启动清空旧 115/JavDB
+    # 登录需重新登录（媒体库缓存保留，见 AV115App.LoginReset200）。
+    # bundle id 保持 com.av115.app 不变，可覆盖安装旧版不丢数据；
+    # Info.plist 的版本字段引用下面两个变量，无需另改。
+    MARKETING_VERSION: "2.3.4"
+    CURRENT_PROJECT_VERSION: "234"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  MediaPlayer:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: AV115
+        excludes:
+          - "Info.plist"
+    # 图标 PNG 是二进制、推不上仓库（push-files 只支持文本），
+    # 构建时由纯文本脚本现场生成到 AppIcon.appiconset（Contents.json
+    # 引用的 icon-1024.png），同一脚本再生成一份到
+    # SplashIcon.imageset 供开屏动画引用真实 App 图标图
+    # （与桌面图标同源同图，不是矢量复刻）。脚本纯标准库、
+    # 幂等、失败用占位图且不阻断构建；生成的 PNG 已加入
+    # .gitignore，不要提交/推送。
+    preBuildScripts:
+      - name: Generate App Icon
+        script: |
+          python3 "$SRCROOT/scripts/generate_icon.py" "$SRCROOT/AV115/Assets.xcassets/AppIcon.appiconset/icon-1024.png" || true
+          python3 "$SRCROOT/scripts/generate_icon.py" "$SRCROOT/AV115/Assets.xcassets/SplashIcon.imageset/icon-1024.png" || true
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - package: VLCKit
+        product: VLCKit
+    info:
+      path: AV115/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: zh_CN
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: Kino
+        CFBundleName: $(PRODUCT_NAME)
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchStoryboardName: ""
+        # 全 App 沉浸：状态栏恒隐藏（时间/信号/WiFi/电池
+        # 都不显示）。2.0.9 实测仍显示：VC-based=false 时
+        # SwiftUI .statusBarHidden 与 hosting controller 的
+        # prefersStatusBarHidden 全被系统忽略，场景化生命周期
+        # 下 UIStatusBarHidden 只管启动瞬间。故 VC-based
+        # 必须 true，由 ImmersiveHostingController 子类 +
+        # 逐页 .statusBarHidden(true) 恒隐藏。
+        UIStatusBarHidden: false
+        UIViewControllerBasedStatusBarAppearance: true
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # 2.3.4 备份包文档类型（与 Info.plist 同步）。
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Kino 备份包
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.av115.kinobackup
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.av115.kinobackup
+            UTTypeDescription: Kino 备份包
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - kinobackup
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.av115.app
+        MARKETING_VERSION: "2.3.4"
+        CURRENT_PROJECT_VERSION: "234"
+        PRODUCT_NAME: MediaPlayer
+        # 模块名避开系统 MediaPlayer 框架（代码有 import MediaPlayer）。
+        PRODUCT_MODULE_NAME: MediaLibraryApp
+        INFOPLIST_FILE: AV115/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        ENABLE_PREVIEWS: YES
+schemes:
+  MediaPlayer:
+    build:
+      targets:
+        MediaPlayer: all
+    run:
+      config: Debug
+    archive:
+      config: Release

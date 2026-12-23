@@ -1,0 +1,10 @@
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+.DS_Store
+
+# 构建时由 scripts/generate_icon.py 生成，二进制不进仓库
+AV115/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+AV115/Assets.xcassets/SplashIcon.imageset/icon-1024.png
