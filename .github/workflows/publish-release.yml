@@ -1,72 +1,48 @@
 name: Publish release from build artifact
-
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 'Build IPA workflow run ID containing MediaPlayer-unsigned-ipa artifact'
+        description: Build run ID containing MediaPlayer-unsigned-ipa artifact
         required: true
-        type: string
+        default: "51520476956"
       tag:
-        description: 'Release tag, e.g. v2.3.9'
+        description: Release tag
         required: true
-        type: string
+        default: "v2.3.9"
       title:
-        description: 'Release title, e.g. Noir 2.3.9'
+        description: Release title
         required: true
-        type: string
-
+        default: "Noir 2.3.9"
 permissions:
   contents: write
   actions: read
-
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Download IPA artifact from build run
+      - name: Download IPA artifact
         uses: actions/download-artifact@v4
         with:
           name: MediaPlayer-unsigned-ipa
-          path: dist
           run-id: ${{ inputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Rename IPA for release
-        shell: bash
+      - name: Rename IPA
         run: |
-          set -euo pipefail
-          ls -la dist
-          cp dist/MediaPlayer-unsigned.ipa "dist/Noir-${{ inputs.tag }}-unsigned.ipa"
-          ls -lh dist/*.ipa
-
-      - name: Create or update GitHub Release
+          ls -la
+          VERSION="${{ inputs.tag }}"; VERSION="${VERSION#v}"
+          echo "IPA_NAME=Noir-${VERSION}-unsigned.ipa" >> "$GITHUB_ENV"
+          mv MediaPlayer-unsigned.ipa "Noir-${VERSION}-unsigned.ipa" 2>/dev/null || mv *.ipa "Noir-${VERSION}-unsigned.ipa"
+          ls -la *.ipa
+          unzip -t "Noir-${VERSION}-unsigned.ipa" | tail -2
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag }}
-          TITLE: ${{ inputs.title }}
-          REPO: ${{ github.repository }}
-        shell: bash
         run: |
-          set -euo pipefail
-          ASSET="dist/Noir-${TAG}-unsigned.ipa"
-          NOTES=$(cat <<EOF
-          ## ${TITLE}
-
-          Unsigned IPA for sideloading with AltStore, SideStore, Sideloadly, or similar tools.
-
-          ### Highlights
-          - Fixed the bottom tab bar being obscured / not responding after dismissing the player in compact mode.
-          - Fixed the Now Playing bar overlapping the bottom tab bar after dismissing the player.
-          - Fixed the player dismiss animation freezing / leaving the player at an intermediate position after swipe-to-dismiss.
-          - Fixed the episode list not following the currently playing episode in landscape mode.
-
-          Built from the successful Build unsigned IPA workflow run.
-          EOF
-          )
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
+          NOTES="修复 KinoBackup 时间计算在新版 Xcode 编译器下类型检查超时，功能与上一版相同。GitHub Actions 打包验证通过，未签名 IPA，AltStore 续签后覆盖安装，数据保留。"
+          if gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "${{ inputs.tag }}" "$IPA_NAME" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$ASSET" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
+            gh release create "${{ inputs.tag }}" "$IPA_NAME" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "${{ inputs.title }}" --notes "$NOTES"
           fi
+          gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY"
