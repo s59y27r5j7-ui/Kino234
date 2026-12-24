@@ -2027,7 +2027,7 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
     /// 没选过/存的值无效时默认添加时间。
     static func persisted(key: String) -> LibrarySortOrder {
         let raw = UserDefaults.standard.string(
-            forKey: LibrarySortPreferenceStore.defaultsPrefix + key)
+            forKey: "sortOrder." + key)
         return raw.flatMap(LibrarySortOrder.init(rawValue:))
             ?? .recentlyAdded
     }
@@ -2035,7 +2035,7 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
     func persist(key: String) {
         UserDefaults.standard.set(
             rawValue,
-            forKey: LibrarySortPreferenceStore.defaultsPrefix + key)
+            forKey: "sortOrder." + key)
     }
 
     func sorted(_ entries: [LibraryEntry]) -> [LibraryEntry] {
@@ -2127,6 +2127,8 @@ struct ActressGridView: View {
         ActressProfileCategory = .actress
     /// 长按编辑头像的目标。
     @State private var editorTarget: ActressAvatarEditTarget?
+    /// 长按批量补封面的待确认计划（按封面缓存判定）。
+    @State private var batchCoverPlan: ActressBatchCoverPlan?
 
     // 自适应列数：iPad regular 头像更大，头像保持 1:1。
     private var columns: [GridItem] {
@@ -2177,6 +2179,20 @@ struct ActressGridView: View {
                     Text("正在补齐演员头像…")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.top, 10)
+            }
+            if store.isScraping, !store.progressText.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(store.progressText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                    Spacer(minLength: 8)
+                    Button("取消") { store.cancelWork() }
+                        .font(.system(size: 14, weight: .semibold))
                 }
                 .padding(.horizontal, AppTheme.pagePadding)
                 .padding(.top, 10)
@@ -2247,10 +2263,55 @@ struct ActressGridView: View {
                 .liquidGlassSheet()
                 .presentationDetents([.large])
         }
+        .confirmationDialog(
+            batchCoverPlan.map {
+                "\($0.action.title)：「\($0.actress)」"
+            } ?? "",
+            isPresented: Binding(
+                get: { batchCoverPlan != nil },
+                set: { if !$0 { batchCoverPlan = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let plan = batchCoverPlan {
+                if plan.eligibleCount > 0 {
+                    Button("开始处理 \(plan.eligibleCount) 部") {
+                        store.startActressBatchCover(
+                            actress: plan.actress,
+                            action: plan.action)
+                        batchCoverPlan = nil
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    batchCoverPlan = nil
+                }
+            }
+        } message: {
+            if let plan = batchCoverPlan {
+                Text(batchCoverMessage(plan))
+            }
+        }
         .immersiveStatusBar()
     }
 
-    /// 长按卡片菜单：编辑头像 / 改分类 / 删自定义头像。
+    private func batchCoverMessage(
+        _ plan: ActressBatchCoverPlan) -> String {
+        var text = "「\(plan.actress)」归类共 \(plan.total) 部。"
+            + "没有封面缓存 \(plan.eligibleCount) 部将"
+            + (plan.action == .scrape ? "刮削" : "截高清帧")
+            + "；已有封面缓存跳过 \(plan.skippedCoverCache) 部"
+        if plan.skippedNoCode > 0 {
+            text += "；没有封面缓存但无番号跳过 "
+                + "\(plan.skippedNoCode) 部"
+        }
+        text += "。已有封面缓存的绝不重刮/重截。"
+        if plan.eligibleCount == 0 {
+            text += "没有需要处理的，不会请求 JavDB。"
+        }
+        return text
+    }
+
+    /// 长按卡片菜单：编辑头像 / 批量补封面（只处理
+    /// 没有封面缓存的）/ 改分类 / 删自定义头像。
     /// 普通点按与归类点选不受影响（长按才出菜单）。
     @ViewBuilder
     private func actressMenu(
@@ -2262,6 +2323,23 @@ struct ActressGridView: View {
         } label: {
             Label("编辑头像", systemImage: "person.crop.square")
         }
+        .disabled(store.isActressBatchCoverBusy)
+        Button {
+            batchCoverPlan = store.actressBatchCoverPlan(
+                actress: group.value, action: .scrape)
+        } label: {
+            Label("刮削归类影片（没封面缓存）",
+                  systemImage: "wand.and.stars")
+        }
+        .disabled(store.isActressBatchCoverBusy)
+        Button {
+            batchCoverPlan = store.actressBatchCoverPlan(
+                actress: group.value, action: .frame)
+        } label: {
+            Label("截高清帧归类影片（没封面缓存）",
+                  systemImage: "photo.on.rectangle")
+        }
+        .disabled(store.isActressBatchCoverBusy)
         if store.actressCategory(for: group.value) == .actress {
             Button {
                 store.setActressCategory(

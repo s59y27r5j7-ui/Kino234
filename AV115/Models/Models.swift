@@ -227,19 +227,13 @@ enum ScrapeState: Codable, Equatable {
 
 /// 海报墙中的一条：一个番号 + 对应文件 + 刮削结果。
 struct LibraryEntry: Identifiable, Codable, Equatable {
-    /// 独立条目身份：同番号多个文件分开导入时，每条
-    /// 有自己的 entryID（按文件去重键派生），列表/删除/
-    /// 归类/进度/封面缓存都按它区分，不再靠番号唯一。
-    /// 旧条目为 nil，id 退回番号，旧数据零迁移。
+    /// 独立条目身份（2.4.x 数据兼容）：同番号拆分条目
+    /// 各有 entryID，列表/删除/归类/进度/封面缓存按它
+    /// 区分；2.3.9 旧条目为 nil，id 退回番号。
     /// 旧缓存/旧备份无此字段，Optional 兼容解码。
     var entryID: String? = nil
     var id: String { entryID ?? code }
-
-    /// 按身份键匹配：新条目只认 entryID，旧条目认番号。
-    /// 同番号分开的多条不会被一个番号键同时命中。
-    func matchesIdentity(_ key: String) -> Bool {
-        id == key
-    }
+    func matchesIdentity(_ key: String) -> Bool { id == key }
     /// 番号（用户可在「修改匹配」里改，故为 var）。
     var code: String
     var files: [VideoFile]
@@ -290,11 +284,6 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     var manualCategoryActress: String? = nil
     /// 手动归类最后修改时间（备份合并判断用）。旧缓存无此字段。
     var manualCategoryUpdatedAt: Date? = nil
-    /// 同名检测时用户勾选 2+ 个同前缀文件而强制
-    /// 合并成的条目键（如 DLDSS-5）。这类条目不按该键
-    /// 刮削，以文件名兜底信息显示，详情里列全部勾选文件。
-    /// 旧缓存无此字段，Optional 兼容解码。
-    var duplicateGroupKey: String? = nil
 
     /// 女优分类归属：手动归类优先，其次实际主演。
     var effectiveCategoryActress: String? {
@@ -334,9 +323,6 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 已识别。文件名兜底（未刮削/刮削失败落兜底）、
     /// pending、failed、无 metadata 均为未识别，进「未归类」。
     var isIdentified: Bool {
-        if duplicateGroupKey != nil, !files.isEmpty {
-            return true
-        }
         // 手动演员归类过的视为已识别：从未归类/未识别移出，
         // 即使原是文件名兜底或刮削未达标、之后重刮失败，
         // 归类不弹回。
@@ -444,9 +430,6 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 失败/待刮削/番号不一致/无封面的条目只出现在「失败」页，不进影片库。
     /// 用户手动匹配确认过的条目视为番号已确认，只要求有封面。
     var isLibraryVisible: Bool {
-        if duplicateGroupKey != nil, !files.isEmpty {
-            return true
-        }
         // 手动归类过的恒可见：保证出现在目标演员名下，
         // 不因无封面/番号不一致/重刮状态被藏回失败页。
         if let category = manualCategoryActress?
@@ -505,19 +488,10 @@ struct ImportedFolderRecord: Codable, Hashable {
     var cid: String
     var name: String
     var importedAt: Date
-    /// 父目录 cid（扫描时记录，递归统计主/子文件夹
-    /// 已导入数量用）。旧缓存无此字段。
-    var parentCID: String? = nil
-    /// 最近一次递归扫描到的视频总数（含全部子文件夹）。
-    /// 旧缓存无此字段，徽标退回旧逻辑。
-    var totalVideoCount: Int? = nil
-    /// 最近一次扫描后该目录递归范围内已在库的视频数。
-    /// 显示时还会按当前库动态复算，此字段作兜底。
-    var importedVideoCount: Int? = nil
 }
 
-/// 演员分类：女优（默认）/ 女演员。用户编辑头像后
-/// 首次选择，或长按卡片改分类；未选过的一律在女优页。
+/// 演员分类：女优（默认）/ 女演员。编辑头像后首次
+/// 选择，或长按卡片改分类；未选过的一律在女优页。
 enum ActressProfileCategory: String, Codable, CaseIterable,
                              Identifiable {
     case actress = "女优"
@@ -526,15 +500,12 @@ enum ActressProfileCategory: String, Codable, CaseIterable,
     var title: String { rawValue }
 }
 
-/// 演员档案：按分类演员名（effectiveCategoryActress）
-/// 精确键控。保存分类、是否已由用户选过分类、自定义
-/// 头像文件键。旧缓存无档案时全部默认女优、无自定义头像。
+/// 演员档案：按分类演员名精确键控。保存分类、是否
+/// 已由用户选过分类、自定义头像文件键。
 struct ActressProfile: Codable, Hashable, Identifiable {
     var name: String
     var category: ActressProfileCategory = .actress
     var categoryChosen: Bool = false
-    /// 自定义头像文件键（CoverCache 自定义头像目录内
-    /// 文件名去 .jpg，形如 custom-avatar-<uuid>）。
     var customAvatarKey: String? = nil
     var updatedAt: Date = Date()
     var id: String { name }
@@ -565,17 +536,13 @@ struct LibraryCache: Codable {
 /// 用户选定后按所选主演归类；跳过暂用第一位。
 struct LeadActressChoice: Identifiable, Equatable {
     var id: String { code }
-    /// 按条目身份键匹配，与 LibraryEntry.matchesIdentity 同口径：
-    /// code 存的是身份键（entryID 或旧条目番号）。
-    func matchesIdentity(_ key: String) -> Bool {
-        id == key
-    }
     /// 条目身份键（entryID 或旧条目番号），定位条目用。
     var code: String
-    /// 展示用真番号（身份键可能是 entry-xxx，不直接显示）。
-    var displayCode: String? = nil
     var title: String
     var actresses: [String]
+    /// 展示用真番号（身份键可能是 entry-xxx，不直接显示）。
+    var displayCode: String? = nil
+    func matchesIdentity(_ key: String) -> Bool { id == key }
 }
 
 /// 网盘目录直属视频/字幕已导入计数。
@@ -598,11 +565,4 @@ struct PendingClassification: Equatable {
 struct ClassificationCompletion: Equatable {
     var token: UUID
     var message: String
-}
-
-/// 每页排序偏好的 UserDefaults 键前缀（键形如
-/// `sortOrder.recognized`，值是 LibrarySortOrder 的
-/// rawValue）。各页各记各的，不进备份、不被备份导入改动。
-enum LibrarySortPreferenceStore {
-    static let defaultsPrefix = "sortOrder."
 }

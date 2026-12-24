@@ -1047,10 +1047,9 @@ struct SettingsView: View {
         }
     }
 
-    /// 备份：导出全部封面+视频信息+演员分类与自定义
-    /// 头像为 .kinobackup 存手机本地/发另一台设备；
-    /// 导入合并补全不重复、不覆盖手动主演，备份里的
-    /// 演员分类与自定义头像覆盖同名演员。
+    /// 备份：导出全部封面+视频信息为 .kinobackup 存
+    /// 手机本地/发另一台设备；导入合并补全不重复、
+    /// 不覆盖手动主演。
     private var backupCard: some View {
         SettingsGroup(
             title: "备份", icon: "externaldrive.fill.badge.checkmark",
@@ -1331,7 +1330,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.4.3" }
+    static var versionText: String { "v2.4.4" }
 }
 
 // MARK: - 设置行组件

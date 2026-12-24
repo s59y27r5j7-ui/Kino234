@@ -302,17 +302,14 @@ struct CachedImageView: View {
     }
 }
 
-/// 演员头像：自定义头像（高清帧截取）优先，其次
-/// JavDB 刮削真头像；都没有显示占位（人物图标 + 首字）。
-/// 自定义与 JavDB 显示规格完全一致：方形填满、无边框
-/// 无标记，由外层统一圆角裁切。自定义文件缺失时
-/// 自动回退 JavDB，不留空洞。
+/// 演员头像：自定义头像（高清帧截取）优先，其次 JavDB
+/// 刮削真头像；都没有显示占位。自定义与 JavDB 显示规格
+/// 完全一致：方形填满、无边框无标记，由外层统一圆角。
+/// 自定义文件缺失时自动回退 JavDB。
 struct ActressAvatarView: View {
     let name: String
     let avatarURL: String?
     var customAvatarKey: String? = nil
-    /// 档案更新版本（updatedAt 时间戳）：换头像后
-    /// memoryKey 变化强制重读，不显示旧图。
     var revision: Int = 0
     @State private var image: UIImage?
 
@@ -360,11 +357,9 @@ struct ActressAvatarView: View {
                 if loaded == nil {
                     loaded = await CoverImageLoader.load(
                         memoryKey: memoryKey,
-                        cacheKey: CoverCache.avatarCacheKey(
-                            for: name),
+                        cacheKey: CoverCache.avatarCacheKey(for: name),
                         urlString: avatarURL,
-                        maxPixelDimension: 720,
-                        cropRightHalf: false)
+                        maxPixelDimension: 360, cropRightHalf: false)
                 }
                 guard !Task.isCancelled else { return }
                 image = loaded
@@ -372,7 +367,6 @@ struct ActressAvatarView: View {
     }
 
     private var memoryKey: String {
-        "avatar|\(name)|\(customAvatarKey ?? "")"
-            + "|\(avatarURL ?? "")|r\(revision)"
+        "avatar|\(name)|\(customAvatarKey ?? "")|\(avatarURL ?? "")|r\(revision)"
     }
 }
