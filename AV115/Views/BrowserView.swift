@@ -877,31 +877,38 @@ private struct DuplicateImportSheet: View {
 
     private var summaryCard: some View {
         let summary = counts
+        let nonDuplicateFiles: Int =
+            summary.totalFiles - summary.duplicateFiles
+        let firstLine: String =
+            "共 \(summary.totalFiles) 个文件 · 同名 "
+            + "\(summary.duplicateFiles) 个"
+            + "（\(summary.duplicateGroups) 组）· "
+            + "非同名 \(nonDuplicateFiles) 个"
+        let secondLine: String =
+            "合并 \(summary.mergeGroups) 组，"
+            + "其余单独导入 \(summary.separateFiles) 个，"
+            + "本批共 \(summary.resultingEntries) 个条目"
+        var updateLine: String =
+            "其中已在库 \(summary.alreadyImportedFiles) 个文件，本次会更新"
+        if summary.splitOutFiles > 0 {
+            updateLine += "，从旧条目拆出 \(summary.splitOutFiles) 个"
+        }
+        if summary.mergedAwayEntries > 0 {
+            updateLine += "，合并掉旧条目 \(summary.mergedAwayEntries) 个"
+        }
+        updateLine += "，不重复建文件记录"
         return VStack(alignment: .leading, spacing: 4) {
-            Text("共 \(summary.totalFiles) 个文件 · "
-                 + "同名 \(summary.duplicateFiles) 个"
-                 + "（\(summary.duplicateGroups) 组）· "
-                 + "非同名 \(summary.totalFiles - summary.duplicateFiles) 个")
+            Text(firstLine)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.primary)
-            Text("合并 \(summary.mergeGroups) 组，"
-                 + "其余单独导入 \(summary.separateFiles) 个，"
-                 + "本批共 \(summary.resultingEntries) 个条目")
+            Text(secondLine)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
             if summary.alreadyImportedFiles > 0 {
-                Text("其中已在库 \(summary.alreadyImportedFiles) 个文件，"
-                     + "本次会更新"
-                     + (summary.splitOutFiles > 0
-                        ? "，从旧条目拆出 \(summary.splitOutFiles) 个"
-                        : "")
-                     + (summary.mergedAwayEntries > 0
-                        ? "，合并掉旧条目 \(summary.mergedAwayEntries) 个"
-                        : "")
-                     + "，不重复建文件记录")
+                Text(updateLine)
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
