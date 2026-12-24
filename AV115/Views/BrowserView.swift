@@ -540,6 +540,12 @@ private struct ImportOptionsSheet: View {
     let onStart: (ImportMode, Bool) -> Void
     @State private var mode: ImportMode = .scrape
     @State private var detectDuplicates = true
+    /// 查重位数：与同名勾选页共用同一持久化值
+    /// （默认前 7 位，3...15）。在扫描前就能调，
+    /// 这样当前位数下没有同名组时也能先调小再查；
+    /// 扫描分组与勾选页步进器都读这个值，天然同步。
+    @State private var prefixLength =
+        LibraryStore.duplicatePrefixLength
 
     var body: some View {
         ScrollView {
@@ -574,8 +580,11 @@ private struct ImportOptionsSheet: View {
                          { detectDuplicates = false })
                     ],
                     note: detectDuplicates
-                        ? "扫完列出同名组，查重位数可调（默认前 7 位）；勾中的合并为一个，没勾的单独导入，全部文件都导入。"
+                        ? "先选查重位数（默认前 7 位，记住选择）；扫完列出同名组，勾中的合并为一个，没勾的单独导入，全部文件都导入。"
                         : "全部文件直接导入，一个文件一个条目，各自刮削/截帧，同番号也不合并。")
+                if detectDuplicates {
+                    prefixLengthStepper
+                }
                 Text("文件夹内字幕会一并导入并自动对应同名视频。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -597,6 +606,66 @@ private struct ImportOptionsSheet: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.background.ignoresSafeArea())
+        .onAppear {
+            // 同名勾选页改过位数时，重开本页显示最新值。
+            prefixLength = LibraryStore.duplicatePrefixLength
+        }
+    }
+
+    /// 查重位数步进器：样式与同名勾选页顶部一致，
+    /// 改动即写回同一持久化值，扫描与勾选页同步。
+    private var prefixLengthStepper: some View {
+        HStack(spacing: 12) {
+            Text("按前几位查重")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+            Spacer()
+            stepperButton(
+                systemImage: "minus",
+                enabled: prefixLength > 3) {
+                setPrefixLength(prefixLength - 1)
+            }
+            Text("\(prefixLength) 位")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.primary)
+                .frame(minWidth: 52)
+                .multilineTextAlignment(.center)
+            stepperButton(
+                systemImage: "plus",
+                enabled: prefixLength < 15) {
+                setPrefixLength(prefixLength + 1)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(AppTheme.cardBackground,
+                    in: RoundedRectangle(
+                        cornerRadius: 14, style: .continuous))
+    }
+
+    private func stepperButton(
+        systemImage: String, enabled: Bool,
+        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(enabled
+                                 ? Color.accentColor
+                                 : Color.secondary.opacity(0.4))
+                .frame(width: 44, height: 44)
+                .background(AppTheme.fillBackground,
+                            in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle(scale: 0.95))
+        .disabled(!enabled)
+        .accessibilityLabel(systemImage == "minus"
+                            ? "减少查重位数" : "增加查重位数")
+    }
+
+    private func setPrefixLength(_ value: Int) {
+        prefixLength = min(max(value, 3), 15)
+        LibraryStore.duplicatePrefixLength = prefixLength
     }
 
     private func optionGroup(
