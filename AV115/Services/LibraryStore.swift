@@ -84,6 +84,11 @@ struct DuplicateImportCounts {
     var separateFiles: Int
     var resultingEntries: Int
     var alreadyImportedFiles: Int
+    /// 已在库且本次会从旧多文件条目拆出的文件数。
+    var splitOutFiles: Int = 0
+    /// 本次勾选合并涉及的旧条目被并掉的数量
+    /// （两个旧条目并成一个记 1）。
+    var mergedAwayEntries: Int = 0
 }
 
 @MainActor
@@ -1849,13 +1854,16 @@ final class LibraryStore: ObservableObject {
     }
 
     /// 增量导入勾选的文件夹/视频文件（导入前整批选模式）：
-    /// - 同一文件按 pickcode/file id 去重，重复导入不重复入库；
+    /// - 同一文件按 pickcode/file id 去重不重复建文件记录，
+    ///   但重复导入会按本次选择重组旧条目并更新影片；
     /// - 导入过的文件夹（含子文件夹）记录持久化，网盘页显示「已导入」；
     /// - 重复扫描同一目录按最近一次扫描同步：本次扫描范围内
     ///   115 里已不存在的旧记录一并消失，数量与实际统一；
     ///   扫描范围外的旧导入保留，扫描失败/登录失效不误删；
-    /// - mode=.scrape 只刮本次涉及且未达标/缺封面的番号；
-    ///   mode=.frameCover 不刮削，逐个截高清帧作封面进未归类；
+    /// - mode=.scrape 本批目标逐条强制重刮更新（已达标/
+    ///   手动归类也不跳过，失败保留旧真实信息）；
+    ///   mode=.frameCover 本批目标逐条重新截高清帧作封面，
+    ///   手动归类保留，新条目按原规则进未归类；
     /// - 文件夹内字幕递归收集、按同名匹配到视频一并导入。
     func importSelections(_ selections: [DriveItem],
                           mode: ImportMode = .scrape,
@@ -1943,16 +1951,20 @@ final class LibraryStore: ObservableObject {
         return false
     }
 
-    /// 同名页汇总：按当前位数分组与勾选模拟落库目标，
-    /// 算出合并组数、单独导入文件数、本批条目数与
-    /// 已在库文件数。已在库文件归回原条目不重复建；
-    /// 勾中合并组若含已在库文件，整组并入那个条目。
+    /// 同名页汇总：按当前位数分组与勾选模拟本次目标，
+    /// 算出合并组数、单独导入文件数、本批条目数、
+    /// 已在库文件数与拆分/合并旧条目数。重复导入
+    /// 不归回旧分组：未勾文件即使已在旧合并条目里，
+    /// 本次也拆成单独条目；勾中文件按本次选择合并。
     func duplicateImportCounts(
         review: DuplicateImportReview,
         groups: [DuplicateImportGroup],
         selectedKeys: Set<String>) -> DuplicateImportCounts {
         var ownerByFileKey: [String: String] = [:]
+        var sourceKeysByEntryID: [String: Set<String>] = [:]
         for entry in entries {
+            sourceKeysByEntryID[entry.id] = Set(
+                entry.files.map { $0.dedupeKey })
             for file in entry.files
             where ownerByFileKey[file.dedupeKey] == nil {
                 ownerByFileKey[file.dedupeKey] = entry.id
@@ -1969,26 +1981,33 @@ final class LibraryStore: ObservableObject {
                 mergedKeys.formUnion(selected.map { $0.dedupeKey })
             }
         }
-        var targets: Set<String> = []
-        for set in mergeSets {
-            if let owner = set.compactMap({
-                ownerByFileKey[$0.dedupeKey]
-            }).first {
-                targets.insert("entry:\(owner)")
-            } else {
-                targets.insert(
-                    "new-group:\(set[0].dedupeKey)")
+        let separateFiles = review.allVideos.filter {
+            !mergedKeys.contains($0.dedupeKey)
+        }
+        var splitOutFiles = 0
+        func countSplitOut(targetFiles: [VideoFile]) {
+            let targetKeys = Set(targetFiles.map { $0.dedupeKey })
+            for file in targetFiles {
+                guard let owner = ownerByFileKey[file.dedupeKey],
+                      let sourceKeys = sourceKeysByEntryID[owner],
+                      sourceKeys.count > 1,
+                      !targetKeys.isSuperset(of: sourceKeys)
+                else { continue }
+                splitOutFiles += 1
             }
         }
-        var separate = 0
-        for file in review.allVideos
-        where !mergedKeys.contains(file.dedupeKey) {
-            separate += 1
-            if let owner = ownerByFileKey[file.dedupeKey] {
-                targets.insert("entry:\(owner)")
-            } else {
-                targets.insert("new-file:\(file.dedupeKey)")
+        var mergedAwayEntries = 0
+        for set in mergeSets {
+            countSplitOut(targetFiles: set)
+            let owners = Set(set.compactMap {
+                ownerByFileKey[$0.dedupeKey]
+            })
+            if owners.count > 1 {
+                mergedAwayEntries += owners.count - 1
             }
+        }
+        for file in separateFiles {
+            countSplitOut(targetFiles: [file])
         }
         return DuplicateImportCounts(
             totalFiles: review.totalCount,
@@ -1997,11 +2016,16 @@ final class LibraryStore: ObservableObject {
             },
             duplicateGroups: groups.count,
             mergeGroups: mergeSets.count,
-            separateFiles: separate,
-            resultingEntries: targets.count,
+            separateFiles: separateFiles.count,
+            // 本批条目只由本次目标决定：每个合并组
+            // 一条、每个未勾文件一条，与旧分组无关。
+            resultingEntries: mergeSets.count
+                + separateFiles.count,
             alreadyImportedFiles: review.allVideos.filter {
                 ownerByFileKey[$0.dedupeKey] != nil
-            }.count)
+            }.count,
+            splitOutFiles: splitOutFiles,
+            mergedAwayEntries: mergedAwayEntries)
     }
 
     /// 同名检测确认：全部文件都导入。勾选只决定合并：
@@ -2183,15 +2207,14 @@ final class LibraryStore: ObservableObject {
 
     /// 导入落库段（扫描/同名确认之后才走）：
     /// - 全部扫描文件都导入，不跳过；
-    /// - mergeSets 里的勾选文件合并为一个条目
-    ///   （含已在库文件时并入其原条目；散在多个
-    ///   已有条目时把勾中文件移到主条目，原条目
-    ///   其余文件不动，变空的条目才移除并继承字段）；
-    /// - 其余每个文件单独一个条目：不按前缀合并、
-    ///   不按番号合并，同番号不同文件是两条，
-    ///   各自刮削/截帧，封面缓存按条目身份分开；
-    /// - 同一 115 文件已在库时归回原条目刷新信息，
-    ///   不重复建条目、不拆已有合并条目。
+    /// - 目标分组只由本次选择决定：mergeSets 勾选
+    ///   文件合并为一个条目，其余每个文件单独一条；
+    /// - 重复导入同样重组：已在旧合并条目里的文件
+    ///   本次未勾/不检测就拆出单独成条，勾中就合并，
+    ///   不再归回旧分组；未扫文件留在原条目；
+    /// - 落库后全部目标条目按本次模式强制更新：
+    ///   刮削模式逐条重刮，截帧模式逐条重截，
+    ///   已达标/手动归类条目也不跳过。
     private func finishImport(
         selections: [DriveItem],
         mode: ImportMode,
@@ -2228,20 +2251,38 @@ final class LibraryStore: ObservableObject {
             unmatchedSubtitles.append(subtitle)
         }
 
-        // 已在库文件 -> 所属条目下标（同一文件历史
-        // 误入多条时认第一条，不再重复添加）。
-        var ownerIndexByFileKey: [String: Int] = [:]
-        for (index, entry) in entries.enumerated() {
-            for file in entry.files
-            where ownerIndexByFileKey[file.dedupeKey] == nil {
-                ownerIndexByFileKey[file.dedupeKey] = index
+        // 重复导入按本次选择重组+更新：先快照旧归属，
+        // 本批文件从旧条目摘出，再按本次目标落库。
+        // 未扫到的文件留在原条目；旧条目被本批文件
+        // 全部占满时复用其身份/手动字段，拆出的其余
+        // 条目新建身份并继承手动归类等字段。
+        let originalEntries = entries
+        var sourceByID: [String: LibraryEntry] = [:]
+        var ownerIDByFileKey: [String: String] = [:]
+        var oldFileByKey: [String: VideoFile] = [:]
+        var sourceKeysByID: [String: Set<String>] = [:]
+        for entry in originalEntries {
+            if sourceByID[entry.id] == nil {
+                sourceByID[entry.id] = entry
+            }
+            sourceKeysByID[entry.id] = Set(
+                entry.files.map { $0.dedupeKey })
+            for file in entry.files {
+                if ownerIDByFileKey[file.dedupeKey] == nil {
+                    ownerIDByFileKey[file.dedupeKey] = entry.id
+                }
+                if oldFileByKey[file.dedupeKey] == nil {
+                    oldFileByKey[file.dedupeKey] = file
+                }
             }
         }
         let alreadyImportedFiles = videos.filter {
-            ownerIndexByFileKey[$0.dedupeKey] != nil
+            ownerIDByFileKey[$0.dedupeKey] != nil
         }.count
+        let addedFiles = videos.count - alreadyImportedFiles
 
         // 组装导入目标：勾选合并组 + 其余单文件。
+        // 目标只由本次选择决定，与旧分组无关。
         struct ImportTarget {
             var files: [VideoFile]
             var isMerge: Bool
@@ -2270,11 +2311,52 @@ final class LibraryStore: ObservableObject {
         let mergeGroupCount = targets.filter { $0.isMerge }.count
         let separateFileCount = videos.count - mergedFileKeys.count
 
+        func sourceIDs(for target: ImportTarget) -> [String] {
+            var counts: [String: Int] = [:]
+            var order: [String] = []
+            for file in target.files {
+                guard let owner = ownerIDByFileKey[
+                    file.dedupeKey] else { continue }
+                if counts[owner] == nil { order.append(owner) }
+                counts[owner, default: 0] += 1
+            }
+            return order.sorted {
+                let left = counts[$0] ?? 0
+                let right = counts[$1] ?? 0
+                if left != right { return left > right }
+                return (order.firstIndex(of: $0) ?? 0)
+                    < (order.firstIndex(of: $1) ?? 0)
+            }
+        }
+        var splitOutFiles = 0
+        var mergedAwayEntries = 0
+        for target in targets {
+            let targetKeys = Set(target.files.map { $0.dedupeKey })
+            for file in target.files {
+                guard let owner = ownerIDByFileKey[
+                        file.dedupeKey],
+                      let sourceKeys = sourceKeysByID[owner],
+                      sourceKeys.count > 1,
+                      !targetKeys.isSuperset(of: sourceKeys)
+                else { continue }
+                splitOutFiles += 1
+            }
+            if target.isMerge {
+                let owners = Set(target.files.compactMap {
+                    ownerIDByFileKey[$0.dedupeKey]
+                })
+                if owners.count > 1 {
+                    mergedAwayEntries += owners.count - 1
+                }
+            }
+        }
+
         // 同一文件重复导入时刷新文件信息：文件夹扫描
         // 以本次字幕匹配为准；直接勾选单个文件没扫
         // 字幕，保留之前匹配的字幕与扫描根归属。
-        func refreshedFile(_ file: VideoFile,
-                           replacing old: VideoFile) -> VideoFile {
+        func refreshedFile(_ file: VideoFile) -> VideoFile {
+            guard let old = oldFileByKey[file.dedupeKey]
+            else { return file }
             var refreshed = file
             if refreshed.lastScanRootCID == nil {
                 refreshed.subtitles = old.subtitles
@@ -2285,215 +2367,317 @@ final class LibraryStore: ObservableObject {
         // 新条目身份：番号已被别的条目占用时按首文件
         // 去重键派生独立 entryID，同番号多条互不覆盖；
         // 番号唯一时 entryID 为 nil，id 即番号（旧口径）。
+        var reservedEntryIDs = Set(originalEntries.map { $0.id })
         func newEntryID(code: String,
                         firstFile: VideoFile) -> String? {
-            guard entries.contains(where: { $0.code == code })
-            else { return nil }
+            let codeTaken = entries.contains {
+                $0.code == code && $0.id == code
+            } || reservedEntryIDs.contains(code)
+                && entries.contains { $0.id == code }
+            guard codeTaken else {
+                reservedEntryIDs.insert(code)
+                return nil
+            }
             let safe = firstFile.dedupeKey.map { character in
                 character.isLetter || character.isNumber
                     ? character : "-"
             }
-            return "entry-" + String(safe)
+            var candidate = "entry-" + String(safe)
+            var suffix = 2
+            while reservedEntryIDs.contains(candidate) {
+                candidate = "entry-" + String(safe)
+                    + "-\(suffix)"
+                suffix += 1
+            }
+            reservedEntryIDs.insert(candidate)
+            return candidate
         }
-
-        var addedFiles = 0
-        var createdEntries = 0
-        var touchedEntryIDs: Set<String> = []
-        var filenameFallbackEntryIDs: Set<String> = []
-        var absorbedEntryIDs: Set<String> = []
-
-        for target in targets {
-            // 本目标文件已在的条目（去重、保序）。
-            var existingIndexes: [Int] = []
-            for file in target.files {
-                if let index = ownerIndexByFileKey[file.dedupeKey],
-                   !existingIndexes.contains(index) {
-                    existingIndexes.append(index)
-                }
-            }
-
-            if let primaryIndex = existingIndexes.max(by: {
-                left, right in
-                let leftCount = target.files.filter {
-                    ownerIndexByFileKey[$0.dedupeKey] == left
-                }.count
-                let rightCount = target.files.filter {
-                    ownerIndexByFileKey[$0.dedupeKey] == right
-                }.count
-                return leftCount < rightCount
-            }) {
-                // 并入主条目：勾中文件散在多个已有条目时
-                // 把勾中文件移过来；原条目其余文件不动。
-                for otherIndex in existingIndexes
-                where otherIndex != primaryIndex {
-                    let movingKeys = Set(target.files.map {
-                        $0.dedupeKey
-                    })
-                    entries[otherIndex].files.removeAll {
-                        movingKeys.contains($0.dedupeKey)
-                    }
-                    if entries[otherIndex].files.isEmpty {
-                        absorbedEntryIDs.insert(
-                            entries[otherIndex].id)
-                        // 变空条目的手动字段/封面偏好/进度
-                        // 继承给主条目（主条目已有则不覆盖）。
-                        let absorbed = entries[otherIndex]
-                        if entries[primaryIndex]
-                            .manualLeadActress == nil {
-                            entries[primaryIndex]
-                                .manualLeadActress =
-                                absorbed.manualLeadActress
-                            entries[primaryIndex]
-                                .manualLeadActressUpdatedAt =
-                                absorbed.manualLeadActressUpdatedAt
-                        }
-                        if entries[primaryIndex]
-                            .manualCategoryActress == nil {
-                            entries[primaryIndex]
-                                .manualCategoryActress =
-                                absorbed.manualCategoryActress
-                            entries[primaryIndex]
-                                .manualCategoryUpdatedAt =
-                                absorbed.manualCategoryUpdatedAt
-                        }
-                        if entries[primaryIndex]
-                            .uncategorizedFolderID == nil {
-                            entries[primaryIndex]
-                                .uncategorizedFolderID =
-                                absorbed.uncategorizedFolderID
-                        }
-                        if entries[primaryIndex].metadata == nil
-                            || entries[primaryIndex].metadata?
-                                .isFilenameFallback == true,
-                           let absorbedMetadata = absorbed.metadata,
-                           !absorbedMetadata.isFilenameFallback {
-                            entries[primaryIndex].metadata =
-                                absorbedMetadata
-                            entries[primaryIndex].state = .success
-                        }
-                        if entries[primaryIndex]
-                            .preferredPan115CoverFileID == nil,
-                           let fileID = absorbed
-                            .preferredPan115CoverFileID {
-                            entries[primaryIndex]
-                                .preferredPan115CoverFileID = fileID
-                            CoverCache.shared.move(
-                                from: CoverCache.pan115CacheKey(
-                                    for: absorbed.id),
-                                to: CoverCache.pan115CacheKey(
-                                    for: entries[primaryIndex].id))
-                        }
-                        if entries[primaryIndex]
-                            .frameCoverFileID == nil,
-                           let fileID = absorbed.frameCoverFileID {
-                            entries[primaryIndex].frameCoverFileID =
-                                fileID
-                            CoverCache.shared.move(
-                                from: CoverCache.frameCacheKey(
-                                    for: absorbed.id),
-                                to: CoverCache.frameCacheKey(
-                                    for: entries[primaryIndex].id))
-                        }
-                        if entries[primaryIndex]
-                            .isManuallyMatched == nil {
-                            entries[primaryIndex]
-                                .isManuallyMatched =
-                                absorbed.isManuallyMatched
-                        }
-                        if let progress = playbackProgressByCode
-                            .removeValue(forKey: absorbed.id),
-                           playbackProgressByCode[
-                               entries[primaryIndex].id] == nil {
-                            var moved = progress
-                            moved.code = entries[primaryIndex].id
-                            playbackProgressByCode[
-                                entries[primaryIndex].id] = moved
-                        }
-                    }
-                }
-                var primaryKeys = Set(
-                    entries[primaryIndex].files.map {
-                        $0.dedupeKey
-                    })
-                for file in target.files {
-                    if primaryKeys.insert(file.dedupeKey).inserted {
-                        entries[primaryIndex].files.append(file)
-                        addedFiles += 1
-                    } else if let fileIndex = entries[primaryIndex]
-                        .files.firstIndex(where: {
-                            $0.dedupeKey == file.dedupeKey
-                        }) {
-                        entries[primaryIndex].files[fileIndex] =
-                            refreshedFile(
-                                file,
-                                replacing: entries[primaryIndex]
-                                    .files[fileIndex])
-                    }
-                    ownerIndexByFileKey[file.dedupeKey] =
-                        primaryIndex
-                }
-                // 旧元数据番号与条目番号不一致的历史错刮
-                // 丢弃重刮（手动匹配与同名强制条目不动）。
-                if !entries[primaryIndex].manuallyMatched,
-                   entries[primaryIndex].duplicateGroupKey == nil,
-                   let metadata = entries[primaryIndex].metadata,
-                   CodeExtractor.normalizeKey(metadata.code)
-                       != CodeExtractor.normalizeKey(
-                           entries[primaryIndex].code) {
-                    entries[primaryIndex].metadata = nil
-                    entries[primaryIndex].state = .pending
-                }
-                touchedEntryIDs.insert(entries[primaryIndex].id)
-                continue
-            }
-
-            // 全新条目：合并组番号一致用真番号刮削，
-            // 不一致用前缀键强制条目（文件名兜底显示）；
-            // 单文件用提取番号，无番号用文件名。
+        func targetCode(
+            _ target: ImportTarget
+        ) -> (code: String, duplicateGroupKey: String?) {
             let codes = Set(target.files.compactMap { $0.code })
-            let code: String
-            var duplicateGroupKey: String? = nil
             if target.isMerge {
                 if codes.count == 1, let only = codes.first {
-                    code = only
-                } else {
-                    code = target.prefixKey
-                        ?? Self.filenameTitle(
-                            for: target.files[0])
-                    duplicateGroupKey = code
+                    return (only, nil)
                 }
-            } else if let fileCode = target.files[0].code {
-                code = fileCode
-            } else {
-                code = Self.filenameTitle(for: target.files[0])
+                let code = target.prefixKey
+                    ?? Self.filenameTitle(for: target.files[0])
+                return (code, code)
             }
-            var entry = LibraryEntry(
-                code: code, files: target.files,
-                metadata: nil, state: .pending)
-            entry.entryID = newEntryID(
-                code: code, firstFile: target.files[0])
-            entry.duplicateGroupKey = duplicateGroupKey
-            entries.append(entry)
-            createdEntries += 1
-            addedFiles += target.files.count
-            let newIndex = entries.count - 1
-            for file in target.files {
-                ownerIndexByFileKey[file.dedupeKey] = newIndex
+            if let fileCode = target.files[0].code {
+                return (fileCode, nil)
             }
-            touchedEntryIDs.insert(entry.id)
-            if duplicateGroupKey != nil
-                || target.files[0].code == nil && !target.isMerge {
-                filenameFallbackEntryIDs.insert(entry.id)
+            return (Self.filenameTitle(for: target.files[0]), nil)
+        }
+
+        // 旧条目若被本批文件全部占满（无未扫残留），
+        // 可被一个目标复用身份；拆分时第一个目标复用，
+        // 其余新建。残留未扫文件的旧条目不复用，
+        // 目标全部新建，残留条目原样保留。
+        var claimedShellIDs: Set<String> = []
+        var shellIDByTargetIndex: [Int: String] = [:]
+        for (index, target) in targets.enumerated() {
+            let candidates = sourceIDs(for: target).filter {
+                sourceID in
+                guard !claimedShellIDs.contains(sourceID),
+                      let sourceKeys = sourceKeysByID[sourceID]
+                else { return false }
+                return sourceKeys.isSubset(of: scannedKeys)
+            }
+            if let shellID = candidates.first {
+                claimedShellIDs.insert(shellID)
+                shellIDByTargetIndex[index] = shellID
             }
         }
-        // 勾选合并后变空的原条目移除（文件已移入主条目）。
-        if !absorbedEntryIDs.isEmpty {
-            entries.removeAll {
-                absorbedEntryIDs.contains($0.id)
-                    && $0.files.isEmpty
+
+        // 本批文件先从全部旧条目摘出（含历史误入多条
+        // 的重复副本），未扫文件留在原条目。
+        entries = entries.map { entry in
+            var residual = entry
+            residual.files.removeAll {
+                scannedKeys.contains($0.dedupeKey)
             }
-            touchedEntryIDs.subtract(absorbedEntryIDs)
-            filenameFallbackEntryIDs.subtract(absorbedEntryIDs)
+            return residual
+        }
+
+        var createdEntries = 0
+        var resultingEntryIDs: [String] = []
+        var targetSourceIDs: [[String]] = []
+
+        for (index, target) in targets.enumerated() {
+            let sources = sourceIDs(for: target)
+            targetSourceIDs.append(sources)
+            let sourceEntries = sources.compactMap {
+                sourceByID[$0]
+            }
+            let (code, duplicateGroupKey) = targetCode(target)
+            let files = target.files.map { refreshedFile($0) }
+            let targetFileIDs = Set(files.map { $0.id })
+
+            var entry: LibraryEntry
+            if let shellID = shellIDByTargetIndex[index],
+               let shell = sourceByID[shellID] {
+                entry = shell
+                // 番号要变时先把旧身份固定进 entryID，
+                // 封面缓存/播放进度键不丢。
+                if entry.entryID == nil, entry.code != code {
+                    entry.entryID = entry.id
+                }
+                entry.code = code
+                entry.files = files
+                entry.duplicateGroupKey = duplicateGroupKey
+                // 旧元数据与新目标番号不一致时不冒充本片：
+                // 清掉等本次刮削/兜底重建。手动匹配且
+                // 元数据番号与目标一致才保留。
+                if let metadata = entry.metadata,
+                   !metadata.isFilenameFallback,
+                   CodeExtractor.normalizeKey(metadata.code)
+                       != CodeExtractor.normalizeKey(code) {
+                    entry.metadata = nil
+                    entry.state = .pending
+                    entry.isManuallyMatched = nil
+                }
+                if entry.metadata?.isFilenameFallback == true,
+                   Set((sourceKeysByID[shellID] ?? []))
+                       != Set(files.map { $0.dedupeKey }) {
+                    // 拆分/合并后旧文件名兜底标题已不对应
+                    // 本目标，清掉按本目标文件重建。
+                    entry.metadata = nil
+                    entry.state = .pending
+                }
+            } else {
+                entry = LibraryEntry(
+                    code: code, files: files,
+                    metadata: nil, state: .pending)
+                entry.entryID = newEntryID(
+                    code: code, firstFile: target.files[0])
+                entry.duplicateGroupKey = duplicateGroupKey
+                createdEntries += 1
+                // 继承手动字段：主来源优先，其余来源补空。
+                // Sofia 这类手动归类拆成多条后每条都保留，
+                // 演员下部数随条目数变。
+                for source in sourceEntries {
+                    if entry.manualLeadActress == nil {
+                        entry.manualLeadActress =
+                            source.manualLeadActress
+                        entry.manualLeadActressUpdatedAt =
+                            source.manualLeadActressUpdatedAt
+                    }
+                    if entry.manualCategoryActress == nil {
+                        entry.manualCategoryActress =
+                            source.manualCategoryActress
+                        entry.manualCategoryUpdatedAt =
+                            source.manualCategoryUpdatedAt
+                    }
+                    if entry.uncategorizedFolderID == nil {
+                        entry.uncategorizedFolderID =
+                            source.uncategorizedFolderID
+                    }
+                }
+                if entry.manualLeadActress != nil {
+                    entry.leadActressConfirmed =
+                        sourceEntries.first?.leadActressConfirmed
+                }
+                // 真实元数据只继承番号与目标一致的来源，
+                // 不把旧合并条目的影片信息复制给拆出的
+                // 其他影片；刮削失败时这份一致的旧信息保留。
+                if let source = sourceEntries.first(where: {
+                    guard let metadata = $0.metadata,
+                          !metadata.isFilenameFallback
+                    else { return false }
+                    return CodeExtractor.normalizeKey(
+                        metadata.code)
+                        == CodeExtractor.normalizeKey(code)
+                }), let metadata = source.metadata {
+                    entry.metadata = metadata
+                    entry.state = .success
+                    if source.manuallyMatched {
+                        entry.isManuallyMatched = true
+                    }
+                    // 封面缓存复制到新身份，更新失败也不丢图。
+                    CoverCache.shared.copy(
+                        from: source.id, to: entry.id)
+                    CoverCache.shared.copy(
+                        from: CoverCache.thumbCacheKey(
+                            for: source.id),
+                        to: CoverCache.thumbCacheKey(
+                            for: entry.id))
+                }
+            }
+
+            // 合并吸收的其他旧条目手动字段补空；
+            // 封面偏好只保留指向本目标文件的。
+            for source in sourceEntries {
+                if entry.manualLeadActress == nil {
+                    entry.manualLeadActress =
+                        source.manualLeadActress
+                    entry.manualLeadActressUpdatedAt =
+                        source.manualLeadActressUpdatedAt
+                }
+                if entry.manualCategoryActress == nil {
+                    entry.manualCategoryActress =
+                        source.manualCategoryActress
+                    entry.manualCategoryUpdatedAt =
+                        source.manualCategoryUpdatedAt
+                }
+                if entry.uncategorizedFolderID == nil {
+                    entry.uncategorizedFolderID =
+                        source.uncategorizedFolderID
+                }
+                if entry.metadata == nil,
+                   let metadata = source.metadata,
+                   !metadata.isFilenameFallback,
+                   CodeExtractor.normalizeKey(metadata.code)
+                       == CodeExtractor.normalizeKey(code) {
+                    entry.metadata = metadata
+                    entry.state = .success
+                    if entry.id != source.id {
+                        CoverCache.shared.copy(
+                            from: source.id, to: entry.id)
+                        CoverCache.shared.copy(
+                            from: CoverCache.thumbCacheKey(
+                                for: source.id),
+                            to: CoverCache.thumbCacheKey(
+                                for: entry.id))
+                    }
+                }
+                if entry.preferredPan115CoverFileID == nil,
+                   let fileID = source.preferredPan115CoverFileID,
+                   targetFileIDs.contains(fileID) {
+                    entry.preferredPan115CoverFileID = fileID
+                    if entry.id != source.id {
+                        CoverCache.shared.copy(
+                            from: CoverCache.pan115CacheKey(
+                                for: source.id),
+                            to: CoverCache.pan115CacheKey(
+                                for: entry.id))
+                    }
+                }
+                if entry.frameCoverFileID == nil,
+                   let fileID = source.frameCoverFileID,
+                   targetFileIDs.contains(fileID) {
+                    entry.frameCoverFileID = fileID
+                    if entry.id != source.id {
+                        CoverCache.shared.copy(
+                            from: CoverCache.frameCacheKey(
+                                for: source.id),
+                            to: CoverCache.frameCacheKey(
+                                for: entry.id))
+                    }
+                }
+            }
+            if let fileID = entry.preferredPan115CoverFileID,
+               !targetFileIDs.contains(fileID) {
+                entry.preferredPan115CoverFileID = nil
+            }
+            if let fileID = entry.frameCoverFileID,
+               !targetFileIDs.contains(fileID) {
+                entry.frameCoverFileID = nil
+            }
+            // 手动匹配标记只在元数据番号与目标一致时
+            // 保留；拆出的其他影片不冒充手动匹配。
+            if entry.manuallyMatched,
+               let metadata = entry.metadata,
+               CodeExtractor.normalizeKey(metadata.code)
+                   != CodeExtractor.normalizeKey(code) {
+                entry.isManuallyMatched = nil
+            }
+
+            if let existingIndex = entries.firstIndex(
+                where: { $0.id == entry.id }) {
+                entries[existingIndex] = entry
+            } else {
+                entries.append(entry)
+            }
+            resultingEntryIDs.append(entry.id)
+        }
+
+        // 播放进度跟文件走：进度文件落到哪个目标条目，
+        // 进度就归哪个身份；未扫残留文件进度留原条目；
+        // 同一目标多份进度保留最近播放的一份。
+        if !playbackProgressByCode.isEmpty {
+            var rebuiltProgress: [String: PlaybackProgress] = [:]
+            func keepProgress(_ progress: PlaybackProgress,
+                              for entryID: String) {
+                var moved = progress
+                moved.code = entryID
+                if let existing = rebuiltProgress[entryID],
+                   existing.updatedAt >= moved.updatedAt {
+                    return
+                }
+                rebuiltProgress[entryID] = moved
+            }
+            for (oldID, progress) in playbackProgressByCode {
+                if let targetIndex = targets.firstIndex(
+                    where: { target in
+                        target.files.contains {
+                            $0.id == progress.fileID
+                        }
+                    }) {
+                    keepProgress(
+                        progress,
+                        for: resultingEntryIDs[targetIndex])
+                } else if entries.contains(where: {
+                    $0.id == oldID && !$0.files.isEmpty
+                }) {
+                    keepProgress(progress, for: oldID)
+                } else if let targetIndex = targetSourceIDs
+                    .firstIndex(where: { $0.contains(oldID) }) {
+                    keepProgress(
+                        progress,
+                        for: resultingEntryIDs[targetIndex])
+                }
+            }
+            playbackProgressByCode = rebuiltProgress
+        }
+
+        // 被本批文件占满且未被复用身份的旧条目已变空，
+        // 移除；有未扫残留的旧条目不在此列。
+        let resultingIDSet = Set(resultingEntryIDs)
+        entries.removeAll { entry in
+            entry.files.isEmpty
+                && sourceByID[entry.id] != nil
+                && !resultingIDSet.contains(entry.id)
         }
         entries.sort {
             $0.code != $1.code ? $0.code < $1.code
@@ -2533,8 +2717,9 @@ final class LibraryStore: ObservableObject {
             if !removedEntryIDs.isEmpty {
                 let removedSet = Set(removedEntryIDs)
                 entries.removeAll { removedSet.contains($0.id) }
-                touchedEntryIDs.subtract(removedSet)
-                filenameFallbackEntryIDs.subtract(removedSet)
+                resultingEntryIDs.removeAll {
+                    removedSet.contains($0)
+                }
                 for entryID in removedEntryIDs {
                     playbackProgressByCode.removeValue(
                         forKey: entryID)
@@ -2561,24 +2746,51 @@ final class LibraryStore: ObservableObject {
             }
         }
 
-        // 本批条目数：目标落到的不同条目（已移除的
-        // 变空条目不算），与文件数分开报，用户可对账。
-        let resultingEntries = touchedEntryIDs.count
+        // 本批条目数 = 本次目标数（同步清理后仍在的），
+        // 与文件数分开报，用户可对账。
+        let resultingEntries = resultingEntryIDs.count
 
-        // 截帧模式不刮削：本次涉及且无真实元数据的
-        // 条目落文件名兜底进未归类，随后逐条截帧。
-        if mode == .frameCover {
-            filenameFallbackEntryIDs.formUnion(touchedEntryIDs)
-        }
-        for entryID in filenameFallbackEntryIDs {
+        // 本次更新队列：全部目标条目都更新，已达标/
+        // 手动归类也不跳过。刮削模式有代表番号的逐条
+        // 强制重刮；无番号/同名强制合并条目按文件名
+        // 刷新兜底（手动归类保留）。截帧模式无真实
+        // 元数据的先落文件名兜底，随后全部逐条重截，
+        // 已有真实元数据不因截帧被清掉。
+        var forceScrapeEntryIDs: Set<String> = []
+        var filenameFallbackEntryIDs: Set<String> = []
+        for entryID in resultingEntryIDs {
             guard let entry = entries.first(where: {
                 $0.matchesIdentity(entryID)
-            }), !entry.manuallyMatched,
-                  entry.metadata == nil
-                      || entry.metadata?.isFilenameFallback == true
-            else { continue }
+            }) else { continue }
+            switch mode {
+            case .scrape:
+                let hasRepresentativeCode =
+                    entry.duplicateGroupKey == nil
+                    && (entry.manuallyMatched
+                        || entry.files.contains { file in
+                            guard let fileCode = file.code
+                            else { return false }
+                            return CodeExtractor.normalizeKey(
+                                fileCode)
+                                == CodeExtractor.normalizeKey(
+                                    entry.code)
+                        })
+                if hasRepresentativeCode {
+                    forceScrapeEntryIDs.insert(entryID)
+                } else if !entry.manuallyMatched {
+                    filenameFallbackEntryIDs.insert(entryID)
+                }
+            case .frameCover:
+                if !entry.manuallyMatched,
+                   entry.metadata == nil
+                       || entry.metadata?.isFilenameFallback
+                           == true {
+                    filenameFallbackEntryIDs.insert(entryID)
+                }
+            }
+        }
+        for entryID in filenameFallbackEntryIDs {
             await applyFilenameFallback(code: entryID)
-            touchedEntryIDs.remove(entryID)
         }
 
         // 记录已导入文件夹（含子文件夹）+ 递归视频
@@ -2650,14 +2862,20 @@ final class LibraryStore: ObservableObject {
         lastScanRootName = folders.first?.name ?? selections.first?.name
         lastScanDate = Date()
         saveCache()
-        // 对账汇总：文件数、合并组、单独导入、本批
-        // 条目、新建/已在库分开写清，不再有跳过数。
+        // 对账汇总：文件数、新导入/已在库更新、拆分/
+        // 合并旧条目、本批条目分开写清，不再有跳过数。
         var summary = "导入完成：文件 \(videos.count) 个"
             + "（新导入 \(addedFiles) 个，"
-            + "已在库 \(alreadyImportedFiles) 个），"
+            + "已在库更新 \(alreadyImportedFiles) 个），"
             + "合并 \(mergeGroupCount) 组，"
-            + "其余单独导入 \(separateFileCount) 个，"
-            + "本批共 \(resultingEntries) 个条目"
+            + "其余单独导入 \(separateFileCount) 个"
+        if splitOutFiles > 0 {
+            summary += "，从旧条目拆出 \(splitOutFiles) 个文件"
+        }
+        if mergedAwayEntries > 0 {
+            summary += "，合并掉旧条目 \(mergedAwayEntries) 个"
+        }
+        summary += "，本批共 \(resultingEntries) 个条目"
             + "（新建 \(createdEntries) 个），"
             + "媒体库共 \(entries.count) 部"
         if removedStaleFiles > 0 {
@@ -2669,34 +2887,46 @@ final class LibraryStore: ObservableObject {
         switch mode {
         case .scrape:
             await scrapePending(
-                onlyEntryIDs: touchedEntryIDs,
-                completionSummary: summary)
+                onlyEntryIDs: forceScrapeEntryIDs,
+                forceUpdateEntryIDs: forceScrapeEntryIDs,
+                completionSummary: summary,
+                fallbackUpdatedCount:
+                    filenameFallbackEntryIDs.count)
         case .frameCover:
             await captureFrameCoversForImport(
-                entryIDs: filenameFallbackEntryIDs,
+                entryIDs: Set(resultingEntryIDs),
                 summary: summary)
         }
     }
 
-    /// 截帧模式导入收尾：串行逐个截高清帧作主封面，
-    /// 进度写 progressText，失败跳过汇总，登录失效整队停。
+    /// 截帧模式导入收尾：本批全部目标条目逐条重新
+    /// 截高清帧作主封面（重复导入也更新，不因已识别/
+    /// 手动归类/已有帧封面跳过）。失败保留原封面与
+    /// 元数据，登录失效整队停。手动归类条目截完仍在
+    /// 原演员名下，新条目按原规则进未归类。
     private func captureFrameCoversForImport(
         entryIDs: Set<String>, summary: String) async {
         let targets = entries.filter {
-            entryIDs.contains($0.id) && needsBatchFrameCover($0)
+            entryIDs.contains($0.id)
+                && $0.files.contains { !$0.pickcode.isEmpty }
         }.map { $0.id }
+        let skippedNoPickcode = entryIDs.count - targets.count
         guard !targets.isEmpty else {
             progressText = summary
-                + "。影片已进未归类，封面无需截帧（已有高清封面）"
+                + "。截帧失败 \(skippedNoPickcode) 部"
+                + "（文件没有 pickcode），已保留原封面"
             return
         }
         var succeeded = 0
-        var failed = 0
+        var failed = skippedNoPickcode
         var loginStopped = false
         for (index, code) in targets.enumerated() {
             if Task.isCancelled { break }
             guard let entry = entries.first(
-                where: { $0.matchesIdentity(code) }) else { continue }
+                where: { $0.matchesIdentity(code) }) else {
+                failed += 1
+                continue
+            }
             progressText = "正在截取高清帧封面（第 \(index + 1) 部"
                 + "/共 \(targets.count) 部）…"
             do {
@@ -2721,20 +2951,25 @@ final class LibraryStore: ObservableObject {
             }
         }
         saveCache()
+        let notAttempted = max(
+            0, targets.count - succeeded
+                - (failed - skippedNoPickcode))
         if loginStopped {
             progressText = summary
                 + "。115 登录已失效，截帧已停下"
-                + "（成功 \(succeeded) 部，失败 \(failed) 部），"
-                + "影片已进未归类，重新登录后可在未归类页批量截帧"
+                + "（成功 \(succeeded) 部，失败 \(failed) 部，"
+                + "未截 \(notAttempted) 部），"
+                + "已保留原封面，重新登录后重复导入即可更新"
         } else if Task.isCancelled {
             progressText = summary
                 + "。截帧已取消：成功 \(succeeded) 部，"
-                + "失败 \(failed) 部，影片已进未归类"
+                + "失败 \(failed) 部，未截 \(notAttempted) 部，"
+                + "已保留原封面"
         } else {
             progressText = summary
                 + "。截高清帧成功 \(succeeded) 部"
-                + (failed > 0 ? "，失败 \(failed) 部" : "")
-                + "，影片在未归类"
+                + (failed > 0
+                    ? "，失败 \(failed) 部（已保留原封面）" : "")
         }
     }
 
@@ -2927,17 +3162,28 @@ final class LibraryStore: ObservableObject {
     ///   刮削），nil 时处理全部未达标（失败页重试用）。
     /// - Parameter completionSummary: 导入对账汇总，
     ///   刮削结束文案带上它，文件数/条目数可核对。
+    /// - Parameter forceUpdateEntryIDs: 重复导入目标，
+    ///   即使已达标/手动匹配/封面齐全也逐条重刮更新；
+    ///   失败保留旧真实元数据/封面，不落文件名兜底覆盖。
+    /// - Parameter fallbackUpdatedCount: 本批无可刮番号/
+    ///   同名强制条目已按文件名刷新的数量，汇总用。
     private func scrapePending(
         onlyEntryIDs: Set<String>? = nil,
-        completionSummary: String? = nil) async {
+        forceUpdateEntryIDs: Set<String> = [],
+        completionSummary: String? = nil,
+        fallbackUpdatedCount: Int = 0) async {
         // 待处理 = 未达标条目 + 元数据已成功但封面文件缺失的条目
         // （如用户清过封面缓存）：后者只补下封面，不重刮元数据。
         // 手动匹配条目不自动重刮（避免覆盖用户修改），仅在已达标但
-        // 封面文件缺失时补下封面。
+        // 封面文件缺失时补下封面。forceUpdate 例外：
+        // 用户重复导入就是为了更新，必须真的重刮。
         let pendingCodes = entries
             .filter { entry in
                 if let onlyEntryIDs,
                    !onlyEntryIDs.contains(entry.id) { return false }
+                if forceUpdateEntryIDs.contains(entry.id) {
+                    return entry.duplicateGroupKey == nil
+                }
                 if entry.manuallyMatched {
                     return entry.isLibraryVisible
                         && !CoverCache.shared.hasCachedFile(for: entry.posterCacheKey)
@@ -2959,8 +3205,15 @@ final class LibraryStore: ObservableObject {
             }
             .map { $0.id }
         guard !pendingCodes.isEmpty else {
-            progressText = completionSummary
-                ?? "全部影片已刮削完成"
+            if let completionSummary {
+                progressText = completionSummary
+                    + (fallbackUpdatedCount > 0
+                        ? "。无可刮番号/同名合并条目已按文件名更新 "
+                            + "\(fallbackUpdatedCount) 部"
+                        : "。刮削更新完成")
+            } else {
+                progressText = "全部影片已刮削完成"
+            }
             // 手动刮削触发：顺带同步女优大头照（只补头像）。
             await syncLeadActressAvatars()
             return
@@ -2969,6 +3222,8 @@ final class LibraryStore: ObservableObject {
         isScraping = true
         defer { isScraping = false }
         var done = 0
+        var scrapeSucceeded = 0
+        var scrapeFailed = 0
 
         for code in pendingCodes {
             if Task.isCancelled {
@@ -2980,9 +3235,13 @@ final class LibraryStore: ObservableObject {
                 where: { $0.matchesIdentity(code) })?.code ?? code
             progressText = "正在刮削 \(displayCode)"
                 + "（\(done + 1)/\(pendingCodes.count)）…"
+            let isForceUpdate =
+                forceUpdateEntryIDs.contains(code)
             do {
                 // 已有成功元数据、只是封面文件缺失：按已存封面地址补下即可。
-                if let entry = entries.first(where: { $0.matchesIdentity(code) }),
+                // 强制更新不走补封面捷径，必须重刮元数据。
+                if !isForceUpdate,
+                   let entry = entries.first(where: { $0.matchesIdentity(code) }),
                    entry.isLibraryVisible, let metadata = entry.metadata,
                    !metadata.isFilenameFallback {
                     var repaired = false
@@ -3018,7 +3277,9 @@ final class LibraryStore: ObservableObject {
                     .metadata?.isFilenameFallback == true
                 let metadata = try await scrapeOne(
                     code: displayCode,
-                    forceCoverDownload: wasFilenameFallback)
+                    forceCoverDownload: isForceUpdate
+                        || wasFilenameFallback,
+                    cacheCode: code)
                 if let index = entries.firstIndex(where: { $0.matchesIdentity(code) }) {
                     // 手动主演不被刮削覆盖：新元数据名单把
                     // 手动主演移回第一位。
@@ -3034,25 +3295,47 @@ final class LibraryStore: ObservableObject {
                     }
                     entries[index].metadata = merged
                     entries[index].state = .success
+                    if isForceUpdate {
+                        // 本次选刮削，刮削封面 supersede
+                        // 旧帧/115 主封面偏好；手动归类/
+                        // 主演/文件夹/进度不动。
+                        entries[index]
+                            .preferredPan115CoverFileID = nil
+                        entries[index].frameCoverFileID = nil
+                        entries[index].duplicateGroupKey = nil
+                    }
                 }
+                scrapeSucceeded += 1
                 // 双/多女主：排队弹窗选主演员（跳过用第一位）。
                 enqueueLeadChoiceIfNeeded(code: code)
                 if let coverURL = metadata.coverURL, !coverURL.isEmpty {
-                    await CoverCache.shared.download(urlString: coverURL, code: code)
+                    await CoverCache.shared.download(
+                        urlString: coverURL, code: code,
+                        referer: metadata.coverReferer,
+                        force: isForceUpdate)
                 }
                 if let thumbURL = metadata.thumbURL, !thumbURL.isEmpty {
                     await CoverCache.shared.download(
                         urlString: thumbURL,
-                        code: CoverCache.thumbCacheKey(for: code))
+                        code: CoverCache.thumbCacheKey(for: code),
+                        referer: metadata.coverReferer,
+                        force: isForceUpdate)
                 }
             } catch is CancellationError {
                 saveCache()
                 return
             } catch {
-                // 刮削不到不进失败列表：标题用视频文件名、封面用
-                // 115 生成图（无则占位），条目进媒体库可播放；
-                // 之后手动/自动重刮成功可覆盖。
-                await applyFilenameFallback(code: code)
+                scrapeFailed += 1
+                // 强制更新失败且已有真实元数据：原样保留
+                // 元数据/封面/手动归类，不被文件名兜底覆盖。
+                // 无旧真实信息时才落文件名兜底进媒体库。
+                let hasRealMetadata = entries.first(
+                    where: { $0.matchesIdentity(code) })
+                    .flatMap { $0.metadata }
+                    .map { !$0.isFilenameFallback } ?? false
+                if !(isForceUpdate && hasRealMetadata) {
+                    await applyFilenameFallback(code: code)
+                }
             }
             done += 1
             // 每 5 部落盘一次：此前每部都全量编码整个媒体库写盘，
@@ -3063,10 +3346,23 @@ final class LibraryStore: ObservableObject {
         }
 
         saveCache()
-        let failed = failedEntries.count
-        let scrapeNote = failed == 0
-            ? "刮削完成（未刮到的已按文件名入库）"
-            : "刮削完成，\(failed) 部未达标，可点媒体库右上角失败入口重试"
+        let scrapeNote: String
+        if completionSummary != nil {
+            scrapeNote = "刮削更新成功 \(scrapeSucceeded) 部"
+                + (scrapeFailed > 0
+                    ? "，失败/无匹配 \(scrapeFailed) 部"
+                        + "（有旧信息的已保留）"
+                    : "")
+                + (fallbackUpdatedCount > 0
+                    ? "，无可刮番号/同名合并条目已按文件名更新 "
+                        + "\(fallbackUpdatedCount) 部"
+                    : "")
+        } else {
+            let failed = failedEntries.count
+            scrapeNote = failed == 0
+                ? "刮削完成（未刮到的已按文件名入库）"
+                : "刮削完成，\(failed) 部未达标，可点媒体库右上角失败入口重试"
+        }
         progressText = completionSummary.map {
             $0 + "。" + scrapeNote
         } ?? (scrapeNote + "，共 \(entries.count) 部影片")
@@ -3210,7 +3506,11 @@ final class LibraryStore: ObservableObject {
     func scrapeOne(code: String,
                    forceCoverDownload: Bool = false,
                    downloadCovers: Bool = true,
-                   javDBOnly: Bool = false) async throws -> MovieMetadata {
+                   javDBOnly: Bool = false,
+                   cacheCode: String? = nil) async throws -> MovieMetadata {
+        // 封面缓存按条目身份存，同番号分开的条目互不
+        // 覆盖；刮削查询仍按真番号 code。
+        let coverCacheCode = cacheCode ?? code
         var reasons: [String] = []
 
         // 候选源按顺序尝试；封面下载校验不过也算该源失败，继续下一源，
@@ -3236,7 +3536,7 @@ final class LibraryStore: ObservableObject {
                 if downloadCovers,
                    let coverURL = metadata.coverURL, !coverURL.isEmpty,
                    await CoverCache.shared.download(
-                       urlString: coverURL, code: code,
+                       urlString: coverURL, code: coverCacheCode,
                        referer: metadata.coverReferer,
                        force: forceCoverDownload) != nil {
                     coverOK = true
@@ -3245,7 +3545,8 @@ final class LibraryStore: ObservableObject {
                    let thumbURL = metadata.thumbURL, !thumbURL.isEmpty,
                    await CoverCache.shared.download(
                        urlString: thumbURL,
-                       code: CoverCache.thumbCacheKey(for: code),
+                       code: CoverCache.thumbCacheKey(
+                           for: coverCacheCode),
                        referer: metadata.coverReferer,
                        force: forceCoverDownload) != nil {
                     coverOK = true
@@ -4311,6 +4612,28 @@ final class CoverCache {
     /// 删除某番号的封面缓存（改番号后清理旧封面）。
     func remove(code: String) {
         try? FileManager.default.removeItem(at: fileURL(for: code))
+    }
+
+    /// 复制封面缓存到另一条目身份（旧合并条目拆分时，
+    /// 拆出的条目先继承原封面，更新失败也不丢图）。
+    @discardableResult
+    func copy(from oldCode: String, to newCode: String) -> Bool {
+        guard oldCode != newCode else { return true }
+        let fm = FileManager.default
+        let source = fileURL(for: oldCode)
+        let target = fileURL(for: newCode)
+        guard fm.fileExists(atPath: source.path) else {
+            return false
+        }
+        do {
+            if fm.fileExists(atPath: target.path) {
+                try fm.removeItem(at: target)
+            }
+            try fm.copyItem(at: source, to: target)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// 把封面缓存从旧番号迁到新番号（手动改番号但沿用原封面时）。

@@ -569,8 +569,8 @@ private struct ImportOptionsSheet: View {
                          { mode = .frameCover })
                     ],
                     note: mode == .scrape
-                        ? "识别番号刮封面信息，进识别影片。"
-                        : "不刮削，逐个截高清帧作封面，进未归类。")
+                        ? "识别番号刮封面信息；重复导入会按本次选择重新刮削，并拆分/合并旧条目。"
+                        : "逐个截高清帧作封面；重复导入会重新截帧，并拆分/合并旧条目，手动归类保留。")
                 optionGroup(
                     title: "同名检测",
                     options: [
@@ -580,8 +580,8 @@ private struct ImportOptionsSheet: View {
                          { detectDuplicates = false })
                     ],
                     note: detectDuplicates
-                        ? "先选查重位数（默认前 7 位，记住选择）；扫完列出同名组，勾中的合并为一个，没勾的单独导入，全部文件都导入。"
-                        : "全部文件直接导入，一个文件一个条目，各自刮削/截帧，同番号也不合并。")
+                        ? "先选查重位数（默认前 7 位，记住选择）；勾中的合并、没勾的单独，已合并的旧条目也按本次勾选拆分/合并并更新。"
+                        : "全部文件一个文件一个条目，各自刮削/截帧；已合并的旧条目重复导入也会拆开更新。")
                 if detectDuplicates {
                     prefixLengthStepper
                 }
@@ -797,8 +797,8 @@ private struct DuplicateImportSheet: View {
                 .contentShape(Rectangle())
             }
             Text("勾选只决定合并：同组勾中的合并为一个条目，"
-                 + "没勾的单独导入、单独刮削。全部文件都导入，"
-                 + "不会跳过。")
+                 + "没勾的单独导入。已导入文件重复导入会按"
+                 + "本次选择更新并拆分/合并，不会跳过。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -886,10 +886,20 @@ private struct DuplicateImportSheet: View {
                 .foregroundStyle(.primary)
             Text("合并 \(summary.mergeGroups) 组，"
                  + "其余单独导入 \(summary.separateFiles) 个，"
-                 + "本批共 \(summary.resultingEntries) 个条目"
-                 + (summary.alreadyImportedFiles > 0
-                    ? "（其中已在库 \(summary.alreadyImportedFiles) 个文件，不重复建）"
-                    : ""))
+                 + "本批共 \(summary.resultingEntries) 个条目")
+            if summary.alreadyImportedFiles > 0 {
+                Text("其中已在库 \(summary.alreadyImportedFiles) 个文件，"
+                     + "本次会更新"
+                     + (summary.splitOutFiles > 0
+                        ? "，从旧条目拆出 \(summary.splitOutFiles) 个"
+                        : "")
+                     + (summary.mergedAwayEntries > 0
+                        ? "，合并掉旧条目 \(summary.mergedAwayEntries) 个"
+                        : "")
+                     + "，不重复建文件记录")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+            }
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
         }

@@ -9,8 +9,10 @@ import UIKit
 struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var playbackRequest: PlaybackRequest?
-    /// 媒体库首页自己的排序记忆（与识别影片网格页
-    /// 各记各的，互不影响）。
+    /// 首页识别影片预览行与完整识别影片页共用同一
+    /// 排序，就在首页控制：内页不设排序菜单，只跟随
+    /// 这里的选择。canonical 键 library-home，旧内页
+    /// recognized 键不再使用，首页当前选择优先。
     @State private var sortOrder: LibrarySortOrder =
         LibrarySortOrder.persisted(key: "library-home")
 
@@ -314,7 +316,9 @@ struct LibraryView: View {
             EntryGridView(title: "识别影片",
                           entries: identifiedEntries,
                           moveMode: .toFolder,
-                          sortStorageKey: "recognized")
+                          sortStorageKey: "library-home",
+                          sharedSortOrder: $sortOrder,
+                          showsSortMenu: false)
         }
     }
 
@@ -649,23 +653,50 @@ struct EntryGridView: View {
     let title: String
     let entries: [LibraryEntry]
     var moveMode: EntryGridMoveMode = .none
-    /// 本页排序记忆键：每页各记各的（识别影片/
-    /// 类型/演员/文件夹互不串），返回重进/重开
-    /// App 仍是用户上次在本页选的排序。
+    /// 本页排序记忆键。完整识别影片页传 library-home
+    /// 并绑定首页状态、隐藏自己的排序菜单，只跟随
+    /// 首页控制；其余完整网格页（最近/类型/演员/
+    /// 文件夹/未归类/格式/标签）各记各的，返回
+    /// 重进/重开 App 仍是上次在本页选的排序。
     let sortStorageKey: String
+    /// 与首页共用的排序绑定（仅完整识别影片页传入）。
+    var sharedSortOrder: Binding<LibrarySortOrder>?
+    /// 是否显示本页排序菜单。完整识别影片页为 false，
+    /// 顶栏只留「选择」，排序回首页改。
+    var showsSortMenu: Bool
     @State private var sortOrder: LibrarySortOrder
 
     init(title: String,
          entries: [LibraryEntry],
          moveMode: EntryGridMoveMode = .none,
-         sortStorageKey: String? = nil) {
+         sortStorageKey: String? = nil,
+         sharedSortOrder: Binding<LibrarySortOrder>? = nil,
+         showsSortMenu: Bool = true) {
         self.title = title
         self.entries = entries
         self.moveMode = moveMode
         let key = sortStorageKey ?? "grid:\(title)"
         self.sortStorageKey = key
+        self.sharedSortOrder = sharedSortOrder
+        self.showsSortMenu = showsSortMenu
         _sortOrder = State(
-            initialValue: LibrarySortOrder.persisted(key: key))
+            initialValue: sharedSortOrder?.wrappedValue
+                ?? LibrarySortOrder.persisted(key: key))
+    }
+
+    /// 当前生效排序：共用绑定优先（识别影片内页
+    /// 跟随首页），否则本页自己的记忆。
+    private var currentSortOrder: LibrarySortOrder {
+        sharedSortOrder?.wrappedValue ?? sortOrder
+    }
+
+    private func setSortOrder(_ order: LibrarySortOrder) {
+        if let sharedSortOrder {
+            sharedSortOrder.wrappedValue = order
+        } else {
+            sortOrder = order
+        }
+        order.persist(key: sortStorageKey)
     }
     @State private var playbackRequest: PlaybackRequest?
     @State private var isSelecting = false
@@ -698,7 +729,7 @@ struct EntryGridView: View {
     private var displayedEntries: [LibraryEntry] {
         // 移动后立即从当前网格消失：toFolder 只留未分组的，
         // inFolder 只留还在该文件夹的。
-        sortOrder.sorted(entries.compactMap {
+        currentSortOrder.sorted(entries.compactMap {
             store.entry(code: $0.id)
         }.filter { entry in
             switch moveMode {
@@ -747,32 +778,39 @@ struct EntryGridView: View {
                         .disabled(displayed.isEmpty || !canDelete)
                         .opacity(displayed.isEmpty || !canDelete
                                  ? 0.45 : 1)
-                        Menu {
-                            ForEach(LibrarySortOrder.allCases) { order in
-                                Button {
-                                    withAnimation(
-                                        AppAnimation.standard) {
-                                        sortOrder = order
+                        if showsSortMenu {
+                            Menu {
+                                ForEach(
+                                    LibrarySortOrder.allCases
+                                ) { order in
+                                    Button {
+                                        withAnimation(
+                                            AppAnimation.standard) {
+                                            setSortOrder(order)
+                                        }
+                                    } label: {
+                                        Label(
+                                            order.title,
+                                            systemImage:
+                                                currentSortOrder
+                                                    == order
+                                                ? "checkmark"
+                                                : order.systemImage)
                                     }
-                                    order.persist(
-                                        key: sortStorageKey)
-                                } label: {
-                                    Label(
-                                        order.title,
-                                        systemImage: sortOrder == order
-                                            ? "checkmark"
-                                            : order.systemImage)
                                 }
+                            } label: {
+                                Image(
+                                    systemName:
+                                        "arrow.up.arrow.down")
+                                    .font(.system(
+                                        size: 16,
+                                        weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 44, height: 44)
+                                    .hitRect()
                             }
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 16,
-                                              weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 44, height: 44)
-                                .hitRect()
+                            .accessibilityLabel("排序")
                         }
-                        .accessibilityLabel("排序")
                     }
                 }
             }
@@ -843,7 +881,8 @@ struct EntryGridView: View {
         .animation(AppAnimation.standard, value: isSelecting)
         .animation(AppAnimation.standard,
                    value: displayed.map { $0.id })
-        .animation(AppAnimation.standard, value: sortOrder)
+        .animation(AppAnimation.standard,
+                   value: currentSortOrder)
         .safeAreaInset(edge: .bottom) {
             if isSelecting {
                 selectionBar(displayed)
@@ -881,8 +920,28 @@ struct EntryGridView: View {
         } message: {
             Text("只删除媒体库导入记录，不会删除 115 网盘源文件。")
         }
-        .onChange(of: sortOrder) { order in
-            order.persist(key: sortStorageKey)
+        // 全页排序只在用户点选时写入。此前靠 @State
+        // 初值 + onChange 回写：NavigationLink 目的地
+        // 视图身份被复用/重建时，旧初值会在返回再进
+        // 时盖掉已保存的选择，甚至被 onChange 写回。
+        // 现在每次出现都按本页键重读持久化值；完整
+        // 识别影片页键即 library-home 且绑定首页状态，
+        // 内页无菜单、只跟随首页，返回/重开都一致。
+        // 其余网格页重读各自的键，互不串。
+        .onAppear {
+            let persisted = LibrarySortOrder.persisted(
+                key: sortStorageKey)
+            if let sharedSortOrder {
+                sharedSortOrder.wrappedValue = persisted
+            } else {
+                sortOrder = persisted
+            }
+        }
+        .onChange(of: sortStorageKey) { key in
+            if sharedSortOrder == nil {
+                sortOrder = LibrarySortOrder.persisted(
+                    key: key)
+            }
         }
         .onChange(of: store.classificationCompletion) { completion in
             // 本页发起的归类完成：清勾选退多选并提示；
