@@ -565,6 +565,11 @@ struct LibraryCache: Codable {
 /// 用户选定后按所选主演归类；跳过暂用第一位。
 struct LeadActressChoice: Identifiable, Equatable {
     var id: String { code }
+    /// 按条目身份键匹配，与 LibraryEntry.matchesIdentity 同口径：
+    /// code 存的是身份键（entryID 或旧条目番号）。
+    func matchesIdentity(_ key: String) -> Bool {
+        id == key
+    }
     /// 条目身份键（entryID 或旧条目番号），定位条目用。
     var code: String
     /// 展示用真番号（身份键可能是 entry-xxx，不直接显示）。
