@@ -41,9 +41,46 @@ struct FrameCoverResult {
     let fileName: String
     let width: Int
     let height: Int
+    /// 仅截帧不设主封面时回传的 JPEG（头像编辑用）。
+    var jpegData: Data? = nil
 }
 
 /// 全局状态：登录、扫描、刮削、缓存。
+/// 同名检测一组：前七位键相同的 2+ 个视频文件。
+struct DuplicateImportGroup: Identifiable {
+    let key: String
+    let files: [VideoFile]
+    var id: String { key }
+}
+
+/// 同名检测待确认：扫描完成但尚未改动媒体库/
+/// 文件夹记录/字幕，用户勾选确认后才真正导入，
+/// 取消则整批取消、什么都不变。
+struct DuplicateImportReview: Identifiable {
+    let id = UUID()
+    let mode: ImportMode
+    let selections: [DriveItem]
+    let allVideos: [VideoFile]
+    let subtitles: [SubtitleFile]
+    let directories: [(cid: String, name: String,
+                       parentCID: String?)]
+    let rootCIDs: Set<String>
+    let groups: [DuplicateImportGroup]
+    let parentNames: [String: String]
+
+    var totalCount: Int { allVideos.count }
+    var duplicateCount: Int {
+        groups.reduce(0) { $0 + $1.files.count }
+    }
+    var nonDuplicateCount: Int { totalCount - duplicateCount }
+    var nonDuplicateKeys: Set<String> {
+        let duplicateKeys = Set(
+            groups.flatMap { $0.files.map { $0.dedupeKey } })
+        return Set(allVideos.map { $0.dedupeKey })
+            .subtracting(duplicateKeys)
+    }
+}
+
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published var cookie: String?
@@ -70,6 +107,11 @@ final class LibraryStore: ObservableObject {
     @Published var unmatchedSubtitles: [SubtitleFile] = [] {
         didSet { importedMarkVersion += 1 }
     }
+    /// 演员档案（分类 + 自定义头像），按演员名键控，
+    /// 持久化在本地缓存并随备份同步。
+    @Published var actressProfiles: [String: ActressProfile] = [:]
+    /// 同名检测待用户勾选确认的导入（nil=无待确认）。
+    @Published var pendingDuplicateImport: DuplicateImportReview?
     /// 多女主待选主演员队列：刮削到双/多女主时
     /// 逐个排队弹窗，用户选定或跳过后出队。
     @Published var pendingLeadChoices: [LeadActressChoice] = []
@@ -79,6 +121,9 @@ final class LibraryStore: ObservableObject {
     /// 备份导出/导入/同步状态文案（设置页显示）。
     @Published var backupStatusText: String = ""
     @Published var isBackupWorking = false
+    /// 整库恢复替换排序偏好后递增，已打开的网格页
+    /// 据此重读本页排序，不用退出重进才生效。
+    @Published private(set) var sortPreferencesRevision = 0
 
     // 派生数据缓存：ObservableObject 任一 @Published 变化都会让
     // 全部观察视图重算 body；此前每次 body 都全量过滤/分组/
@@ -235,10 +280,25 @@ final class LibraryStore: ObservableObject {
     func importBadge(for item: DriveItem)
         -> (text: String, isPartial: Bool)? {
         if item.isDirectory {
+            // 有递归扫描记录时按总数/当前库动态复算：
+            // 主文件夹聚合全部子文件夹，子文件夹算自己
+            // 子树；补导最后一个后自动变已导入 n/n。
+            if let record = importedFolders.first(
+                where: { $0.cid == item.cid }),
+               let total = record.totalVideoCount, total > 0 {
+                let imported = recursiveImportedVideoCount(
+                    rootCID: item.cid, cap: total)
+                if imported <= 0 { return nil }
+                if imported >= total {
+                    return ("已导入 \(total)/\(total)", false)
+                }
+                return ("部分导入 \(imported)/\(total)", true)
+            }
             if let count = folderImportCounts[item.cid],
                count.total > 0 {
                 if count.imported == count.total {
-                    return ("已导入", false)
+                    return ("已导入 \(count.total)/\(count.total)",
+                            false)
                 }
                 if count.imported > 0 {
                     return ("部分导入 \(count.imported)/\(count.total)",
@@ -250,6 +310,145 @@ final class LibraryStore: ObservableObject {
                 ? ("已导入", false) : nil
         }
         return isDriveItemImported(item) ? ("已导入", false) : nil
+    }
+
+    /// 某目录递归范围内当前已在库的视频数（去重）：
+    /// 文件父目录在该目录子树内，或最近扫描根就是它。
+    /// 子树关系来自导入记录的 parentCID；旧记录无父级
+    /// 时靠 lastScanRootCID 兜底。
+    func recursiveImportedVideoCount(rootCID: String,
+                                     cap: Int) -> Int {
+        var subtree: Set<String> = [rootCID]
+        var grew = true
+        while grew {
+            grew = false
+            for record in importedFolders {
+                if let parent = record.parentCID,
+                   subtree.contains(parent),
+                   !subtree.contains(record.cid) {
+                    subtree.insert(record.cid)
+                    grew = true
+                }
+            }
+        }
+        var keys: Set<String> = []
+        for entry in entries {
+            for file in entry.files {
+                let inTree = file.parentCID.map {
+                    subtree.contains($0)
+                } ?? false
+                if inTree || file.lastScanRootCID == rootCID {
+                    keys.insert(file.dedupeKey)
+                }
+            }
+        }
+        for file in unrecognizedFiles {
+            let inTree = file.parentCID.map {
+                subtree.contains($0)
+            } ?? false
+            if inTree || file.lastScanRootCID == rootCID {
+                keys.insert(file.dedupeKey)
+            }
+        }
+        return min(keys.count, cap)
+    }
+
+    // MARK: - 演员档案（分类 + 自定义头像）
+
+    func actressProfile(for name: String) -> ActressProfile? {
+        actressProfiles[name]
+    }
+
+    func actressCategory(
+        for name: String) -> ActressProfileCategory {
+        actressProfiles[name]?.category ?? .actress
+    }
+
+    func customAvatarKey(for name: String) -> String? {
+        actressProfiles[name]?.customAvatarKey
+    }
+
+    /// 长按改分类 / 首次编辑后选分类：标记已选，
+    /// 之后编辑头像不再重复弹窗。
+    func setActressCategory(_ name: String,
+                            category: ActressProfileCategory) {
+        var profile = actressProfiles[name]
+            ?? ActressProfile(name: name)
+        profile.category = category
+        profile.categoryChosen = true
+        profile.updatedAt = Date()
+        actressProfiles[name] = profile
+        saveCache()
+    }
+
+    /// 保存自定义头像（已截好的方图 JPEG）。
+    /// 返回是否需要在保存后弹分类选择
+    /// （该演员分类尚未由用户选过时为 true）。
+    @discardableResult
+    func saveCustomAvatar(name: String,
+                          jpegData: Data) throws -> Bool {
+        let key = "custom-avatar-" + UUID().uuidString
+        guard CoverCache.shared.storeCustomAvatar(
+            data: jpegData, key: key) else {
+            throw manualError("头像保存失败，请重试")
+        }
+        var profile = actressProfiles[name]
+            ?? ActressProfile(name: name)
+        let oldKey = profile.customAvatarKey
+        profile.customAvatarKey = key
+        profile.updatedAt = Date()
+        actressProfiles[name] = profile
+        if let oldKey, oldKey != key {
+            CoverCache.shared.removeCustomAvatar(key: oldKey)
+        }
+        bumpCoverRevision()
+        saveCache()
+        return !profile.categoryChosen
+    }
+
+    /// 删除自定义头像，恢复 JavDB 头像/占位；
+    /// 分类选择保留。
+    func deleteCustomAvatar(name: String) {
+        guard var profile = actressProfiles[name],
+              let key = profile.customAvatarKey else { return }
+        CoverCache.shared.removeCustomAvatar(key: key)
+        profile.customAvatarKey = nil
+        profile.updatedAt = Date()
+        actressProfiles[name] = profile
+        bumpCoverRevision()
+        saveCache()
+    }
+
+    /// 头像编辑用高清帧：优先该条目已有的高清帧封面
+    /// 原图（够大才用）；没有或太小则用现有截帧链
+    /// 现截一帧（不改主封面）。失败抛错，绝不退回
+    /// 低清封面缩略图冒充编辑底图。
+    func hdFrameJPEGForAvatar(entry: LibraryEntry) async throws -> Data {
+        if entry.usesFrameCover,
+           let data = CoverCache.shared.cachedData(
+               for: CoverCache.frameCacheKey(for: entry.code)),
+           let size = CoverCache.pixelSize(of: data),
+           min(size.width, size.height) >= 720 {
+            return data
+        }
+        let files: [VideoFile]
+        if let frameID = entry.frameCoverFileID,
+           let file = entry.files.first(
+               where: { $0.id == frameID }) {
+            files = [file]
+        } else {
+            files = entry.files
+        }
+        let result = try await captureFrameCover(
+            code: entry.code, files: files,
+            applyAsMainCover: false)
+        guard let jpeg = result.jpegData,
+              let size = CoverCache.pixelSize(of: jpeg),
+              min(size.width, size.height) >= 480 else {
+            throw manualError(
+                "截到的帧分辨率太低，换一部影片再试")
+        }
+        return jpeg
     }
 
     // MARK: - 主演女优（手动选定/批量修改）
@@ -1344,7 +1543,8 @@ final class LibraryStore: ObservableObject {
     /// 方便截图。登录类错误直接透传。
     private func captureFrameCover(
         code: String,
-        files: [VideoFile]) async throws -> FrameCoverResult {
+        files: [VideoFile],
+        applyAsMainCover: Bool = true) async throws -> FrameCoverResult {
         let ordered = files.filter { $0.isPlayableByAVPlayer }
             + files.filter { !$0.isPlayableByAVPlayer }
         let candidates = ordered.filter { !$0.pickcode.isEmpty }
@@ -1435,6 +1635,19 @@ final class LibraryStore: ObservableObject {
             // 截到帧后落盘并设为主封面（AV/VLC 两路共用）；
             // 图片校验失败返回 nil，调用方记原因继续下一路。
             func applyFrame(jpeg: Data) throws -> FrameCoverResult? {
+                // 头像编辑只要高清帧原图：不落主封面缓存、
+                // 不改条目主封面选择，JPEG 直接回传。
+                if !applyAsMainCover {
+                    guard CoverCache.isImageData(jpeg) else {
+                        return nil
+                    }
+                    let size = CoverCache.pixelSize(of: jpeg)
+                    return FrameCoverResult(
+                        fileName: file.name,
+                        width: size?.width ?? 0,
+                        height: size?.height ?? 0,
+                        jpegData: jpeg)
+                }
                 guard CoverCache.shared.store(
                     data: jpeg,
                     code: CoverCache.frameCacheKey(for: code))
@@ -1643,14 +1856,101 @@ final class LibraryStore: ObservableObject {
     ///   mode=.frameCover 不刮削，逐个截高清帧作封面进未归类；
     /// - 文件夹内字幕递归收集、按同名匹配到视频一并导入。
     func importSelections(_ selections: [DriveItem],
-                          mode: ImportMode = .scrape) {
-        guard !isScanning, !isScraping, !selections.isEmpty else { return }
+                          mode: ImportMode = .scrape,
+                          detectDuplicates: Bool = false) {
+        guard !isScanning, !isScraping,
+              pendingDuplicateImport == nil,
+              !selections.isEmpty else { return }
         workTask?.cancel()
         workTask = Task { [weak self] in
             guard let self else { return }
-            await self.performImport(selections: selections,
-                                     mode: mode)
+            await self.performImport(
+                selections: selections, mode: mode,
+                detectDuplicates: detectDuplicates)
         }
+    }
+
+    /// 同名键：文件名去扩展名后前 7 个字符（符号也算，
+    /// 不足 7 个用全名），大小写不敏感。
+    /// 例：IPA-811 与 IPA-811-C 同为 IPA-811；
+    /// DLDSS-596/597/598 同为 DLDSS-5（严格按用户规则）。
+    static func duplicateKey(fileName: String) -> String {
+        let base = (fileName as NSString).deletingPathExtension
+        return String(base.prefix(7)).uppercased()
+    }
+
+    /// 本批视频按同名键分组，只返回 2+ 个的组，
+    /// 组内按文件名排序，组间按首文件名排序。
+    static func duplicateGroups(
+        videos: [VideoFile]) -> [DuplicateImportGroup] {
+        var byKey: [String: [VideoFile]] = [:]
+        for video in videos {
+            byKey[duplicateKey(fileName: video.name),
+                  default: []].append(video)
+        }
+        return byKey
+            .filter { $0.value.count > 1 }
+            .map { key, files in
+                DuplicateImportGroup(
+                    key: key,
+                    files: files.sorted {
+                        $0.name.localizedStandardCompare($1.name)
+                            == .orderedAscending
+                    })
+            }
+            .sorted {
+                ($0.files.first?.name ?? $0.key)
+                    .localizedStandardCompare(
+                        $1.files.first?.name ?? $1.key)
+                    == .orderedAscending
+            }
+    }
+
+    /// 同名检测确认：勾选的同名文件 + 全部非同名文件
+    /// 一起导入；同组勾选 2+ 个合并成一个条目。
+    /// 未勾选的同名文件不入库、不刮削、不截帧。
+    func confirmDuplicateImport(selectedKeys: Set<String>) {
+        guard let review = pendingDuplicateImport,
+              !isScanning, !isScraping else { return }
+        pendingDuplicateImport = nil
+        var forcedGroupByFileKey: [String: String] = [:]
+        for group in review.groups {
+            let selected = group.files.filter {
+                selectedKeys.contains($0.dedupeKey)
+            }
+            if selected.count >= 2 {
+                for file in selected {
+                    forcedGroupByFileKey[file.dedupeKey] = group.key
+                }
+            }
+        }
+        let importKeys = review.nonDuplicateKeys
+            .union(selectedKeys)
+        workTask?.cancel()
+        workTask = Task { [weak self] in
+            guard let self else { return }
+            self.isScanning = true
+            self.errorMessage = nil
+            self.progressText = "正在导入…"
+            await self.finishImport(
+                selections: review.selections,
+                mode: review.mode,
+                allVideos: review.allVideos,
+                subtitles: review.subtitles,
+                scannedDirectories: review.directories,
+                scannedRootCIDs: review.rootCIDs,
+                importKeys: importKeys,
+                forcedGroupByFileKey: forcedGroupByFileKey)
+            self.isScanning = false
+        }
+    }
+
+    /// 同名检测取消：整批取消，媒体库/文件夹记录/
+    /// 字幕/勾选全部保持原样。
+    func cancelDuplicateImport() {
+        guard pendingDuplicateImport != nil else { return }
+        pendingDuplicateImport = nil
+        progressText = "导入已取消，未做任何更改"
     }
 
     /// 只重试刮削失败/待刮削的条目。
@@ -1664,6 +1964,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func cancelWork() {
+        pendingDuplicateImport = nil
         workTask?.cancel()
         isScanning = false
         isScraping = false
@@ -1671,7 +1972,8 @@ final class LibraryStore: ObservableObject {
     }
 
     private func performImport(selections: [DriveItem],
-                               mode: ImportMode) async {
+                               mode: ImportMode,
+                               detectDuplicates: Bool) async {
         isScanning = true
         errorMessage = nil
         progressText = "正在导入…"
@@ -1690,7 +1992,8 @@ final class LibraryStore: ObservableObject {
                              parentCID: $0.cid,
                              lastScanRootCID: nil)
             }
-        var scannedDirectories: [(cid: String, name: String)] = []
+        var scannedDirectories: [(cid: String, name: String,
+                                  parentCID: String?)] = []
         var scannedRootCIDs: Set<String> = []
 
         do {
@@ -1715,7 +2018,10 @@ final class LibraryStore: ObservableObject {
                 scannedRootCIDs.insert(folder.cid)
                 // 根目录名字以勾选时为准（扫描内部不知道根名字）。
                 scannedDirectories.append(contentsOf: result.directories.map {
-                    $0.cid == folder.cid ? (cid: $0.cid, name: folder.name) : $0
+                    $0.cid == folder.cid
+                        ? (cid: $0.cid, name: folder.name,
+                           parentCID: $0.parentCID)
+                        : $0
                 })
             }
         } catch is CancellationError {
@@ -1735,21 +2041,91 @@ final class LibraryStore: ObservableObject {
             seenSubtitleKeys.insert($0.dedupeKey).inserted
         }
 
+        // 同名检测：扫描已完成但尚未改动任何数据。
+        // 有同名组先弹勾选页等用户确认；没有同名组
+        // 直接按所选模式全部导入。取消=整批取消。
+        if detectDuplicates {
+            let groups = Self.duplicateGroups(videos: videos)
+            if !groups.isEmpty {
+                var parentNames: [String: String] = [:]
+                for directory in scannedDirectories
+                where !directory.name.isEmpty {
+                    parentNames[directory.cid] = directory.name
+                }
+                pendingDuplicateImport = DuplicateImportReview(
+                    mode: mode,
+                    selections: selections,
+                    allVideos: videos,
+                    subtitles: subtitles,
+                    directories: scannedDirectories,
+                    rootCIDs: scannedRootCIDs,
+                    groups: groups,
+                    parentNames: parentNames)
+                progressText = "发现 \(groups.count) 组同名文件，"
+                    + "请选择要导入的"
+                return
+            }
+        }
+        await finishImport(
+            selections: selections, mode: mode,
+            allVideos: videos, subtitles: subtitles,
+            scannedDirectories: scannedDirectories,
+            scannedRootCIDs: scannedRootCIDs,
+            importKeys: nil, forcedGroupByFileKey: [:])
+    }
+
+    /// 导入落库段（扫描/同名确认之后才走）：
+    /// - importKeys=nil 全部导入（不检测/无同名）；
+    /// - 同名确认时只导入勾选同名 + 非同名，未勾选
+    ///   同名文件不入库/不刮削/不截帧，其字幕不挂载
+    ///   也不进未匹配；但它们在 115 里确实存在，
+    ///   同步清理按全部扫描文件判断存在，绝不因
+    ///   未勾选删掉已在库的同一文件；
+    /// - forcedGroupByFileKey：同组勾选 2+ 个的文件
+    ///   强制合并到同名键条目（详情网盘文件 n 个）。
+    private func finishImport(
+        selections: [DriveItem],
+        mode: ImportMode,
+        allVideos: [VideoFile],
+        subtitles scannedSubtitles: [SubtitleFile],
+        scannedDirectories: [(cid: String, name: String,
+                              parentCID: String?)],
+        scannedRootCIDs: Set<String>,
+        importKeys: Set<String>?,
+        forcedGroupByFileKey: [String: String]) async {
+        let folders = selections.filter { $0.isDirectory }
+        let scannedKeys = Set(allVideos.map { $0.dedupeKey })
+        let skippedKeys = importKeys.map {
+            scannedKeys.subtracting($0)
+        } ?? []
+        let subtitles = scannedSubtitles
+
         // 字幕同名匹配到本次视频并挂到文件上（播放自动
         // 加载）；没匹配上的保留记录，播放页可手动对应。
         // 本次扫描范围内旧的未匹配字幕先清掉再合并，避免
         // 115 里已删的字幕还留着（同步口径同视频）。
+        // 先对全部扫描视频匹配字幕，再只保留要导入的
+        // 视频：未勾选同名文件的字幕既不挂载、也不
+        // 作为未匹配字幕孤儿导入；旧的未匹配记录若
+        // 属于未勾选文件也保留不删。
         let subtitleMatch = Self.matchSubtitles(
-            subtitles: subtitles, videos: videos)
-        videos = subtitleMatch.videos
+            subtitles: subtitles, videos: allVideos)
+        let skippedSubtitleKeys = Set(
+            subtitleMatch.videos
+                .filter { skippedKeys.contains($0.dedupeKey) }
+                .flatMap { ($0.subtitles ?? []).map { $0.dedupeKey } })
+        var videos = subtitleMatch.videos.filter {
+            importKeys?.contains($0.dedupeKey) ?? true
+        }
         let scannedDirectoryCIDs = Set(
             scannedDirectories.map { $0.cid })
         unmatchedSubtitles.removeAll { subtitle in
-            Self.isInScanScope(
-                parentCID: subtitle.parentCID,
-                lastScanRootCID: subtitle.lastScanRootCID,
-                scannedRootCIDs: scannedRootCIDs,
-                scannedDirectoryCIDs: scannedDirectoryCIDs)
+            !skippedSubtitleKeys.contains(subtitle.dedupeKey)
+                && Self.isInScanScope(
+                    parentCID: subtitle.parentCID,
+                    lastScanRootCID: subtitle.lastScanRootCID,
+                    scannedRootCIDs: scannedRootCIDs,
+                    scannedDirectoryCIDs: scannedDirectoryCIDs)
         }
         var unmatchedKeys = Set(
             unmatchedSubtitles.map { $0.dedupeKey })
@@ -1772,8 +2148,77 @@ final class LibraryStore: ObservableObject {
         // 为条目键直接入库，标题=文件名、封面用 115 生成图，
         // 正常进媒体库可播放（见 applyFilenameFallback）。
         var filenameFallbackCodes: Set<String> = []
+        // 同名强制合并：同组勾选 2+ 个进同一条目。
+        // 已有条目含组内文件时优先并入已有条目；
+        // 组内文件散在多个已有条目时各回原条目，
+        // 不擅自合并整条目、不重复文件，新文件进
+        // 同名键条目。
+        var forcedTargetByFileKey: [String: String] = [:]
+        var forcedGroupKeyByCode: [String: String] = [:]
+        if !forcedGroupByFileKey.isEmpty {
+            var filesByGroup: [String: [VideoFile]] = [:]
+            for video in videos {
+                if let groupKey = forcedGroupByFileKey[
+                    video.dedupeKey] {
+                    filesByGroup[groupKey, default: []]
+                        .append(video)
+                }
+            }
+            for (groupKey, groupFiles) in filesByGroup {
+                let groupKeys = Set(groupFiles.map { $0.dedupeKey })
+                let existingCodes = entries
+                    .filter { entry in
+                        entry.files.contains {
+                            groupKeys.contains($0.dedupeKey)
+                        }
+                    }
+                    .map { $0.code }
+                if existingCodes.count == 1,
+                   let only = existingCodes.first {
+                    for file in groupFiles {
+                        forcedTargetByFileKey[file.dedupeKey] = only
+                    }
+                    forcedGroupKeyByCode[only] = groupKey
+                } else if existingCodes.isEmpty {
+                    // 组内提取番号一致时用真番号作条目键
+                    // （IPA-811/IPA-811-C → IPA-811 可正常
+                    // 刮削）；不一致才用前七位键强制条目
+                    // （DLDSS-596/597/598 → DLDSS-5，
+                    // 文件名兜底显示、不按该键刮削）。
+                    let codes = Set(groupFiles.compactMap { $0.code })
+                    let target = codes.count == 1
+                        ? codes.first! : groupKey
+                    for file in groupFiles {
+                        forcedTargetByFileKey[file.dedupeKey] = target
+                    }
+                    if target == groupKey {
+                        forcedGroupKeyByCode[target] = groupKey
+                    }
+                } else {
+                    for file in groupFiles {
+                        if let owner = entries.first(where: {
+                            $0.files.contains {
+                                $0.dedupeKey == file.dedupeKey
+                            }
+                        }) {
+                            forcedTargetByFileKey[
+                                file.dedupeKey] = owner.code
+                        } else {
+                            forcedTargetByFileKey[
+                                file.dedupeKey] = groupKey
+                            forcedGroupKeyByCode[groupKey] = groupKey
+                        }
+                    }
+                }
+            }
+        }
         for video in videos {
-            if let manual = manualEntryByFileKey[video.dedupeKey] {
+            if let forced = forcedTargetByFileKey[video.dedupeKey] {
+                grouped[forced, default: []].append(video)
+                if forcedGroupKeyByCode[forced] != nil {
+                    filenameFallbackCodes.insert(forced)
+                }
+            } else if let manual = manualEntryByFileKey[video.dedupeKey] {
                 grouped[manual.code, default: []].append(video)
             } else if let code = video.code {
                 grouped[code, default: []].append(video)
@@ -1828,6 +2273,14 @@ final class LibraryStore: ObservableObject {
             }
         }
         entries.sort { $0.code < $1.code }
+        // 强制同名条目标记：可见、文件名兜底、不按
+        // 前七位键刮削（见 scrapePending 跳过逻辑）。
+        for (code, groupKey) in forcedGroupKeyByCode {
+            if let index = entries.firstIndex(
+                where: { $0.code == code }) {
+                entries[index].duplicateGroupKey = groupKey
+            }
+        }
 
         // 无番号文件已按文件名入库（见上），不再进未识别列表；
         // 若旧缓存里同文件还在未识别列表，移出避免重复出现。
@@ -1847,7 +2300,7 @@ final class LibraryStore: ObservableObject {
             for index in entries.indices {
                 let before = entries[index].files.count
                 entries[index].files.removeAll { file in
-                    !importedKeys.contains(file.dedupeKey)
+                    !scannedKeys.contains(file.dedupeKey)
                         && Self.isInScanScope(
                             parentCID: file.parentCID,
                             lastScanRootCID: file.lastScanRootCID,
@@ -1879,7 +2332,7 @@ final class LibraryStore: ObservableObject {
                 CoverImageLoader.clearMemoryCache()
             }
             unrecognizedFiles.removeAll { file in
-                !importedKeys.contains(file.dedupeKey)
+                !scannedKeys.contains(file.dedupeKey)
                     && Self.isInScanScope(
                         parentCID: file.parentCID,
                         lastScanRootCID: file.lastScanRootCID,
@@ -1907,16 +2360,70 @@ final class LibraryStore: ObservableObject {
             touchedCodes.remove(code)
         }
 
-        // 记录已导入文件夹（含子文件夹），持久化显示「已导入」。
+        // 记录已导入文件夹（含子文件夹）+ 递归视频
+        // 总数/已导入数：主文件夹聚合全部子文件夹，
+        // 子文件夹算自己子树，徽标显示已导入 n/n 或
+        // 部分导入 n/n。总数按本次全部扫描文件算
+        // （含未勾选同名），已导入按落库后当前库算。
+        let directoryParent: [String: String?] = Dictionary(
+            scannedDirectories.map { ($0.cid, $0.parentCID) },
+            uniquingKeysWith: { _, last in last })
+        func descendantCIDs(of root: String) -> Set<String> {
+            var result: Set<String> = [root]
+            var grew = true
+            while grew {
+                grew = false
+                for (cid, parent) in directoryParent {
+                    if let parent, result.contains(parent),
+                       !result.contains(cid) {
+                        result.insert(cid)
+                        grew = true
+                    }
+                }
+            }
+            return result
+        }
+        let libraryFileKeysByParent: [(key: String,
+                                       parent: String?,
+                                       root: String?)] =
+            entries.flatMap { $0.files }.map {
+                (key: $0.dedupeKey, parent: $0.parentCID,
+                 root: $0.lastScanRootCID)
+            } + unrecognizedFiles.map {
+                (key: $0.dedupeKey, parent: $0.parentCID,
+                 root: $0.lastScanRootCID)
+            }
         for directory in scannedDirectories {
-            if let index = importedFolders.firstIndex(where: { $0.cid == directory.cid }) {
+            let subtree = descendantCIDs(of: directory.cid)
+            let total = Set(allVideos.filter { video in
+                (video.parentCID.map { subtree.contains($0) }
+                    ?? false)
+                    || video.lastScanRootCID == directory.cid
+            }.map { $0.dedupeKey }).count
+            let imported = min(total, Set(
+                libraryFileKeysByParent.filter { file in
+                    (file.parent.map { subtree.contains($0) }
+                        ?? false)
+                        || file.root == directory.cid
+                }.map { $0.key }).count)
+            if let index = importedFolders.firstIndex(
+                where: { $0.cid == directory.cid }) {
                 importedFolders[index].importedAt = Date()
-                if importedFolders[index].name.isEmpty {
+                if !directory.name.isEmpty {
                     importedFolders[index].name = directory.name
                 }
+                importedFolders[index].parentCID =
+                    directory.parentCID
+                    ?? importedFolders[index].parentCID
+                importedFolders[index].totalVideoCount = total
+                importedFolders[index].importedVideoCount = imported
             } else {
                 importedFolders.append(ImportedFolderRecord(
-                    cid: directory.cid, name: directory.name, importedAt: Date()))
+                    cid: directory.cid, name: directory.name,
+                    importedAt: Date(),
+                    parentCID: directory.parentCID,
+                    totalVideoCount: total,
+                    importedVideoCount: imported))
             }
         }
 
@@ -1924,8 +2431,10 @@ final class LibraryStore: ObservableObject {
         lastScanRootName = folders.first?.name ?? selections.first?.name
         lastScanDate = Date()
         saveCache()
-        let syncNote = removedStaleFiles > 0
-            ? "，同步移除已不存在的 \(removedStaleFiles) 个文件" : ""
+        let syncNote = (removedStaleFiles > 0
+            ? "，同步移除已不存在的 \(removedStaleFiles) 个文件" : "")
+            + (skippedKeys.isEmpty ? ""
+               : "，同名未选跳过 \(skippedKeys.count) 个")
         progressText = addedFiles > 0
             ? "导入完成：新增 \(addedFiles) 个文件\(syncNote)，媒体库共 \(entries.count) 部影片"
             : "导入完成：没有新文件\(syncNote)，媒体库共 \(entries.count) 部影片"
@@ -2203,6 +2712,11 @@ final class LibraryStore: ObservableObject {
                 if entry.metadata?.isFilenameFallback == true {
                     // 无番号文件没有可刮的番号，不自动重试，
                     // 用户可在详情「修改匹配」手动填番号刮削。
+                    // 同名强制条目（如 DLDSS-5）同样不按
+                    // 前七位键刮削，避免刮到错片/反复重试。
+                    if entry.duplicateGroupKey != nil {
+                        return false
+                    }
                     return entry.files.contains { $0.code != nil }
                 }
                 return !entry.isLibraryVisible
@@ -3089,7 +3603,8 @@ final class LibraryStore: ObservableObject {
             playbackProgress: playbackProgressByCode,
             importedFolders: importedFolders,
             uncategorizedFolders: uncategorizedFolders,
-            unmatchedSubtitles: unmatchedSubtitles
+            unmatchedSubtitles: unmatchedSubtitles,
+            actressProfiles: actressProfiles
         )
         drainPendingCacheSave()
     }
@@ -3146,7 +3661,120 @@ final class LibraryStore: ObservableObject {
         importedFolders = cache.importedFolders ?? []
         uncategorizedFolders = cache.uncategorizedFolders ?? []
         unmatchedSubtitles = cache.unmatchedSubtitles ?? []
+        actressProfiles = cache.actressProfiles ?? [:]
         migrateFailedToFilenameFallback()
+    }
+
+
+    /// 当前内存片库状态快照（整库恢复失败回滚用）。
+    private func currentLibraryCacheSnapshot() -> LibraryCache {
+        LibraryCache(
+            entries: entries,
+            unrecognizedFiles: unrecognizedFiles,
+            lastScanRootName: lastScanRootName,
+            lastScanDate: lastScanDate,
+            playbackProgress: playbackProgressByCode,
+            importedFolders: importedFolders,
+            uncategorizedFolders: uncategorizedFolders,
+            unmatchedSubtitles: unmatchedSubtitles,
+            actressProfiles: actressProfiles)
+    }
+
+    /// 主缓存与回退缓存一起写同一份状态：整库恢复后
+    /// 若只换主文件、回退文件还是旧片库，主文件损坏
+    /// 时会把导入前的库“恢复”回来，违背以备份为准。
+    private func writeCacheDataToBothFiles(_ data: Data) throws {
+        try data.write(to: cacheFileURL, options: .atomic)
+        try data.write(to: cacheBackupURL, options: .atomic)
+    }
+
+    /// 整库精确恢复提交：调用前备份包已完整校验、
+    /// 图片已解到暂存目录。这里把封面目录、自定义
+    /// 头像目录、片库缓存文件、每页排序作为一个
+    /// 事务整体替换；任一步失败都回滚到导入前状态
+    /// 并抛错，绝不留下半合并的片库。
+    /// 不碰账号凭据/登录状态/隐私与 App 上锁开关。
+    /// 返回非 nil 时是恢复成功后的旧图清理警告。
+    func commitExactBackupRestore(
+        cache: LibraryCache,
+        sortPreferences: [String: String],
+        stagedCovers: URL,
+        stagedCustomAvatars: URL
+    ) throws -> String? {
+        let oldCache = currentLibraryCacheSnapshot()
+        let oldSortPreferences =
+            LibrarySortPreferenceStore.snapshot()
+        // 先编码新旧状态，编码失败时还没动任何东西。
+        let newData = try JSONEncoder().encode(cache)
+        let oldData = try JSONEncoder().encode(oldCache)
+
+        // 丢弃待写快照并等在途存盘写完，防止旧状态
+        // 在恢复提交后被异步存盘写回来。
+        pendingCacheSnapshot = nil
+        saveQueue.sync {}
+
+        let swap = try CoverCache.shared.swapImageDirectories(
+            stagedCovers: stagedCovers,
+            stagedCustomAvatars: stagedCustomAvatars)
+        do {
+            try writeCacheDataToBothFiles(newData)
+            LibrarySortPreferenceStore.replace(
+                with: sortPreferences)
+        } catch {
+            // 回滚排序、缓存文件与图片目录；回滚本身
+            // 再失败时如实说明，不假装已恢复原样。
+            LibrarySortPreferenceStore.replace(
+                with: oldSortPreferences)
+            var rollbackProblems: [String] = []
+            do {
+                try writeCacheDataToBothFiles(oldData)
+            } catch {
+                rollbackProblems.append("片库缓存文件")
+            }
+            do {
+                try CoverCache.shared
+                    .rollbackImageDirectories(swap)
+            } catch {
+                rollbackProblems.append("封面/头像目录")
+            }
+            if rollbackProblems.isEmpty {
+                throw KinoBackupError.message(
+                    "恢复失败，已回滚到导入前片库："
+                    + error.localizedDescription)
+            }
+            throw KinoBackupError.message(
+                "恢复失败且回滚未完全成功（"
+                + rollbackProblems.joined(separator: "、")
+                + "），请勿继续导入，先导出当前备份留底："
+                + error.localizedDescription)
+        }
+
+        // 文件层已提交成功，再整体换内存状态。
+        entries = cache.entries
+        unrecognizedFiles = cache.unrecognizedFiles
+        lastScanRootName = cache.lastScanRootName
+        lastScanDate = cache.lastScanDate
+        playbackProgressByCode = cache.playbackProgress ?? [:]
+        importedFolders = cache.importedFolders ?? []
+        uncategorizedFolders = cache.uncategorizedFolders ?? []
+        unmatchedSubtitles = cache.unmatchedSubtitles ?? []
+        actressProfiles = cache.actressProfiles ?? [:]
+        // 清掉引用旧片库的临时状态，避免恢复后待选
+        // 主演员/同名勾选/网盘勾选指向已移除的记录。
+        pendingLeadChoices = []
+        pendingDuplicateImport = nil
+        pendingClassification = nil
+        classificationCompletion = nil
+        importSelection = [:]
+        folderImportCounts = [:]
+        sortPreferencesRevision += 1
+        bumpCoverRevision()
+        CoverImageLoader.cancelInFlightLoads()
+        CoverImageLoader.clearMemoryCache()
+
+        // 最后删导入前的图片目录。删除失败不推翻已
+        // 成功的恢复，只返回警告让用户知道占了空间。
+        return CoverCache.shared.finishImageDirectorySwap(swap)
     }
 
     /// 旧版本缓存（Documents/library-cache.json）迁移到持久目录。
@@ -3169,6 +3797,7 @@ final class LibraryStore: ObservableObject {
         importedFolders = []
         uncategorizedFolders = []
         unmatchedSubtitles = []
+        actressProfiles = [:]
         importSelection = [:]
         // 丢弃待写快照，删除排在存盘队列尾部执行，保证在途
         // 写入不会在清空后把旧缓存写回来。
@@ -3180,6 +3809,7 @@ final class LibraryStore: ObservableObject {
             try? FileManager.default.removeItem(at: backupURL)
         }
         CoverCache.shared.clear()
+        CoverCache.shared.clearCustomAvatars()
         CoverImageLoader.clearMemoryCache()
     }
 
@@ -3313,10 +3943,230 @@ final class CoverCache {
     /// 只查文件是否存在（不读内容）：主线程批量判定时用，
     /// 避免 cachedData 把每张封面整文件读进内存。
     func hasCachedFile(for code: String) -> Bool {
-        FileManager.default.fileExists(atPath: fileURL(for: code).path)
+        if code.hasPrefix("custom-avatar-") {
+            return FileManager.default.fileExists(
+                atPath: customAvatarFileURL(for: code).path)
+        }
+        return FileManager.default.fileExists(atPath: fileURL(for: code).path)
+    }
+
+    // MARK: 自定义演员头像（独立目录）
+
+    private var customAvatarDirectory: URL {
+        let dir = LibraryStore.persistentDirectory
+            .appendingPathComponent("CustomAvatars",
+                                    isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func customAvatarFileURL(for key: String) -> URL {
+        let safe = key.replacingOccurrences(of: "/", with: "_")
+        return customAvatarDirectory
+            .appendingPathComponent("\(safe).jpg")
+    }
+
+    @discardableResult
+    func storeCustomAvatar(data: Data, key: String) -> Bool {
+        guard let decoded = Self.decodeImagePayload(data)
+        else { return false }
+        do {
+            try decoded.write(
+                to: customAvatarFileURL(for: key),
+                options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func removeCustomAvatar(key: String) {
+        try? FileManager.default.removeItem(
+            at: customAvatarFileURL(for: key))
+    }
+
+    /// 备份导入权威覆盖后清理不在备份内的旧自定义头像。
+    func pruneCustomAvatars(keeping keys: Set<String>) {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(
+            atPath: customAvatarDirectory.path)) ?? []
+        for name in names where name.hasSuffix(".jpg") {
+            let key = String(name.dropLast(4))
+            if !keys.contains(key) {
+                try? fm.removeItem(
+                    at: customAvatarDirectory
+                        .appendingPathComponent(name))
+            }
+        }
+    }
+
+    func clearCustomAvatars() {
+        try? FileManager.default.removeItem(
+            at: customAvatarDirectory)
+    }
+
+
+    // MARK: 整库恢复图片目录事务
+
+    /// 一次图片目录替换的回滚凭据：导入前的封面/
+    /// 自定义头像目录被整体移到 rollbackRoot 下，
+    /// 提交成功后删除，失败时原样移回。
+    struct ImageDirectorySwap {
+        let rollbackRoot: URL
+        let hadCovers: Bool
+        let hadCustomAvatars: Bool
+        // 记录每一步是否真的完成：回滚只处理已移动/
+        // 已换上的目录，避免某步 move 失败时误删
+        // 还在原位的旧目录。
+        var movedOldCovers = false
+        var movedOldCustomAvatars = false
+        var installedNewCovers = false
+        var installedNewCustomAvatars = false
+    }
+
+    private var coversDirectoryURL: URL {
+        LibraryStore.persistentDirectory
+            .appendingPathComponent("Covers", isDirectory: true)
+    }
+
+    private var customAvatarsDirectoryURL: URL {
+        LibraryStore.persistentDirectory
+            .appendingPathComponent("CustomAvatars",
+                                    isDirectory: true)
+    }
+
+    /// 把暂存好的封面/自定义头像目录整体换到正式
+    /// 位置（同卷 rename，不逐文件拷贝）。旧目录
+    /// 先移入回滚区；中途失败自动移回旧目录再抛错。
+    func swapImageDirectories(
+        stagedCovers: URL,
+        stagedCustomAvatars: URL
+    ) throws -> ImageDirectorySwap {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: stagedCovers.path),
+              fm.fileExists(atPath: stagedCustomAvatars.path)
+        else {
+            throw KinoBackupError.message(
+                "备份图片暂存目录缺失，未导入，当前片库未改动")
+        }
+        let rollbackRoot = LibraryStore.persistentDirectory
+            .appendingPathComponent(
+                ".backup-rollback-\(UUID().uuidString)",
+                isDirectory: true)
+        try fm.createDirectory(
+            at: rollbackRoot, withIntermediateDirectories: true)
+        let coversURL = coversDirectoryURL
+        let avatarsURL = customAvatarsDirectoryURL
+        let hadCovers = fm.fileExists(atPath: coversURL.path)
+        let hadAvatars = fm.fileExists(atPath: avatarsURL.path)
+        var swap = ImageDirectorySwap(
+            rollbackRoot: rollbackRoot,
+            hadCovers: hadCovers,
+            hadCustomAvatars: hadAvatars)
+        do {
+            if hadCovers {
+                try fm.moveItem(
+                    at: coversURL,
+                    to: rollbackRoot.appendingPathComponent(
+                        "Covers", isDirectory: true))
+                swap.movedOldCovers = true
+            }
+            if hadAvatars {
+                try fm.moveItem(
+                    at: avatarsURL,
+                    to: rollbackRoot.appendingPathComponent(
+                        "CustomAvatars", isDirectory: true))
+                swap.movedOldCustomAvatars = true
+            }
+            try fm.moveItem(at: stagedCovers, to: coversURL)
+            swap.installedNewCovers = true
+            try fm.moveItem(
+                at: stagedCustomAvatars, to: avatarsURL)
+            swap.installedNewCustomAvatars = true
+        } catch {
+            // 换目录中途失败：按已完成步骤回滚。
+            do {
+                try rollbackImageDirectories(swap)
+            } catch {
+                throw KinoBackupError.message(
+                    "恢复图片目录失败且回滚未完全成功，"
+                    + "请勿继续导入，先导出当前备份留底："
+                    + error.localizedDescription)
+            }
+            throw KinoBackupError.message(
+                "恢复图片目录失败，已回滚到导入前状态："
+                + error.localizedDescription)
+        }
+        return swap
+    }
+
+    /// 回滚图片目录替换：删掉已换上的新目录，
+    /// 把回滚区里的旧目录原样移回。
+    func rollbackImageDirectories(
+        _ swap: ImageDirectorySwap
+    ) throws {
+        let fm = FileManager.default
+        let coversURL = coversDirectoryURL
+        let avatarsURL = customAvatarsDirectoryURL
+        if (swap.installedNewCovers || swap.movedOldCovers),
+           fm.fileExists(atPath: coversURL.path) {
+            try fm.removeItem(at: coversURL)
+        }
+        if (swap.installedNewCustomAvatars
+                || swap.movedOldCustomAvatars),
+           fm.fileExists(atPath: avatarsURL.path) {
+            try fm.removeItem(at: avatarsURL)
+        }
+        if swap.movedOldCovers {
+            try fm.moveItem(
+                at: swap.rollbackRoot.appendingPathComponent(
+                    "Covers", isDirectory: true),
+                to: coversURL)
+        }
+        if swap.movedOldCustomAvatars {
+            try fm.moveItem(
+                at: swap.rollbackRoot.appendingPathComponent(
+                    "CustomAvatars", isDirectory: true),
+                to: avatarsURL)
+        }
+        try? fm.removeItem(at: swap.rollbackRoot)
+    }
+
+    /// 提交成功后删除回滚区（导入前的旧封面/头像）。
+    /// 删除失败返回警告文案，不算恢复失败。
+    func finishImageDirectorySwap(
+        _ swap: ImageDirectorySwap
+    ) -> String? {
+        let fm = FileManager.default
+        do {
+            try fm.removeItem(at: swap.rollbackRoot)
+            return nil
+        } catch {
+            // 删不掉先移到临时目录等系统清理，避免旧图
+            // 长期留在持久目录占空间。
+            let trash = fm.temporaryDirectory
+                .appendingPathComponent(
+                    "noir-backup-rollback-\(UUID().uuidString)",
+                    isDirectory: true)
+            if (try? fm.moveItem(
+                    at: swap.rollbackRoot, to: trash)) != nil {
+                return nil
+            }
+            return "恢复已完成，但导入前的旧封面清理失败，"
+                + "暂时多占了一些存储空间。"
+        }
     }
 
     func cachedData(for code: String) -> Data? {
+        // 自定义头像存在独立目录（清封面缓存不误删），
+        // 按键前缀路由，显示层无感知。
+        if code.hasPrefix("custom-avatar-") {
+            guard let raw = try? Data(
+                contentsOf: customAvatarFileURL(for: code))
+            else { return nil }
+            return Self.decodeImagePayload(raw)
+        }
         guard let raw = try? Data(contentsOf: fileURL(for: code)) else { return nil }
         // 旧版本把 JavDB CDN 的 XOR 包装字节原样落盘，UIImage 解不出，
         // 且缓存命中后永不重下，封面永远是占位图。这里校验并自愈：

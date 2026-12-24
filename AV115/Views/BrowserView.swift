@@ -25,8 +25,9 @@ struct BrowserView: View {
     @State private var navigateItem: DriveItem?
     /// 本次导入已触发（进度/完成提示，连续导入时可再勾选）。
     @State private var didStartImport = false
-    /// 导入前模式选择弹窗（整批选一次：刮削/截帧）。
-    @State private var showImportModePicker = false
+    /// 导入前选项页：先选模式（刮削/截帧），
+    /// 再选是否检测同名，整批选一次。
+    @State private var showImportOptions = false
     /// TabView 会预创建各标签页：没真正显示前不加载目录，
     /// 避免启动就发 115 列表请求抢资源拖慢首屏按键。
     @State private var hasAppeared = false
@@ -177,30 +178,36 @@ struct BrowserView: View {
             if hasAppeared { await load() }
         }
         .immersiveStatusBar()
-        // 本页唯一的 confirmationDialog（多个叠同一视图会
-        // 互相顶掉不弹）：导入前整批选模式。
-        .confirmationDialog(
-            "导入方式",
-            isPresented: $showImportModePicker,
-            titleVisibility: .visible
-        ) {
-            Button("JavDB 刮削") { startImport(mode: .scrape) }
-            Button("截取高清帧") { startImport(mode: .frameCover) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("刮削：识别番号刮封面信息进识别影片；"
-                 + "截取高清帧：不刮削，逐个截高清帧作封面"
-                 + "进未归类。文件夹内字幕会一并导入并"
-                 + "自动对应同名视频。")
+        .sheet(isPresented: $showImportOptions) {
+            ImportOptionsSheet { mode, detect in
+                startImport(mode: mode, detectDuplicates: detect)
+            }
+            .environmentObject(store)
+            .liquidGlassSheet()
+            .presentationDetents([.medium, .large])
+        }
+        // 同名检测勾选页：下滑关闭=整批取消，
+        // 什么都不导入、勾选保留。
+        .sheet(item: Binding(
+            get: { store.pendingDuplicateImport },
+            set: { if $0 == nil { store.cancelDuplicateImport() } }
+        )) { review in
+            DuplicateImportSheet(review: review)
+                .environmentObject(store)
+                .liquidGlassSheet()
+                .presentationDetents([.large])
         }
     }
 
-    private func startImport(mode: ImportMode) {
+    private func startImport(mode: ImportMode,
+                             detectDuplicates: Bool) {
         let selections = Array(store.importSelection.values)
         didStartImport = true
         // 留在本页：导入进度在底部栏显示，完成后可
         // 继续勾选连续导入。
-        store.importSelections(selections, mode: mode)
+        store.importSelections(
+            selections, mode: mode,
+            detectDuplicates: detectDuplicates)
     }
 
     // MARK: 列表
@@ -284,6 +291,8 @@ struct BrowserView: View {
                                  ? Color.orange : Color.green)
                                     .opacity(0.14),
                                 in: RoundedRectangle(cornerRadius: 5))
+                            .fixedSize(horizontal: true,
+                                       vertical: false)
                     }
                 }
                 if let modified = item.modifiedText {
@@ -421,7 +430,7 @@ struct BrowserView: View {
 
                 Button {
                     // 导入前整批选一次模式：刮削还是截帧。
-                    showImportModePicker = true
+                    showImportOptions = true
                 } label: {
                     Text(selectionCount > 0
                          ? "导入（\(selectionCount)）" : "导入")
@@ -518,5 +527,327 @@ struct BrowserView: View {
                 store.logout()
             }
         }
+    }
+}
+
+
+/// 导入选项页（预览图排版）：导入方式胶囊 +
+/// 同名检测胶囊 + 蓝色开始导入。先选模式再选
+/// 是否检测，整批一次；取消不导入、勾选保留。
+/// 手机竖屏全宽胶囊，iPad/横屏限宽居中。
+private struct ImportOptionsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onStart: (ImportMode, Bool) -> Void
+    @State private var mode: ImportMode = .scrape
+    @State private var detectDuplicates = true
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    Text("导入选项")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Button("取消") { dismiss() }
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(minWidth: 52, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                optionGroup(
+                    title: "导入方式",
+                    options: [
+                        ("JavDB 刮削", mode == .scrape,
+                         { mode = .scrape }),
+                        ("截取高清帧", mode == .frameCover,
+                         { mode = .frameCover })
+                    ],
+                    note: mode == .scrape
+                        ? "识别番号刮封面信息，进识别影片。"
+                        : "不刮削，逐个截高清帧作封面，进未归类。")
+                optionGroup(
+                    title: "同名检测",
+                    options: [
+                        ("检测同名", detectDuplicates,
+                         { detectDuplicates = true }),
+                        ("不检测直接导入", !detectDuplicates,
+                         { detectDuplicates = false })
+                    ],
+                    note: detectDuplicates
+                        ? "文件名去扩展名后前 7 位相同算同名，扫完先列出来勾选，未勾选的不导入。"
+                        : "全部文件直接导入、各自刮削，不合并同名。")
+                Text("文件夹内字幕会一并导入并自动对应同名视频。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button {
+                    dismiss()
+                    onStart(mode, detectDuplicates)
+                } label: {
+                    Text("开始导入")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, AppTheme.pagePadding)
+            .padding(.top, 20)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+    }
+
+    private func optionGroup(
+        title: String,
+        options: [(String, Bool, () -> Void)],
+        note: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+            HStack(spacing: 10) {
+                ForEach(Array(options.enumerated()),
+                        id: \.offset) { _, option in
+                    Button(action: option.2) {
+                        Text(option.0)
+                            .font(.system(size: 15,
+                                          weight: .semibold))
+                            .foregroundStyle(option.1
+                                             ? Color.white
+                                             : Color.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(
+                                option.1
+                                    ? Color.accentColor
+                                    : AppTheme.fillBackground,
+                                in: Capsule())
+                    }
+                    .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                    .accessibilityAddTraits(
+                        option.1 ? .isSelected : [])
+                }
+            }
+            Text(note)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// 同名检测勾选页（预览图排版）：同名组列表
+/// 文件名/大小/勾选框默认未选，橙色汇总卡，
+/// 底部蓝色「按所选导入」。非同名文件不逐个列，
+/// 确认时与勾选的同名文件一起导入；未勾选的
+/// 不入库。取消/下滑关闭=整批取消无更改。
+private struct DuplicateImportSheet: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let review: DuplicateImportReview
+    @State private var selectedKeys: Set<String> = []
+
+    private var selectedCount: Int { selectedKeys.count }
+    private var importCount: Int {
+        review.nonDuplicateCount + selectedCount
+    }
+    private var skippedCount: Int {
+        review.duplicateCount - selectedCount
+    }
+    private var allDuplicateKeys: Set<String> {
+        Set(review.groups.flatMap {
+            $0.files.map { $0.dedupeKey }
+        })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            summaryCard
+            List {
+                ForEach(review.groups) { group in
+                    Section {
+                        ForEach(group.files) { file in
+                            fileRow(file)
+                                .listRowBackground(
+                                    AppTheme.cardBackground)
+                                .listRowInsets(EdgeInsets(
+                                    top: 10, leading: 16,
+                                    bottom: 10, trailing: 16))
+                        }
+                    } header: {
+                        groupHeader(group)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) { bottomBar }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("同名检测")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button("取消导入") {
+                    store.cancelDuplicateImport()
+                    dismiss()
+                }
+                .font(.system(size: 16, weight: .medium))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            Text("文件名去扩展名后前 7 位相同算同名。"
+                 + "勾选要导入的，未勾选的不入库；"
+                 + "非同名文件会全部一起导入。"
+                 + "同组勾选 2 个以上合并成一部，"
+                 + "详情里列全部文件。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                Button("全选同名") {
+                    selectedKeys = allDuplicateKeys
+                }
+                .font(.footnote.bold())
+                Button("清空勾选") { selectedKeys = [] }
+                    .font(.footnote.bold())
+                    .disabled(selectedKeys.isEmpty)
+                Spacer()
+            }
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 18)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("共 \(review.totalCount) 个视频 · "
+                 + "同名 \(review.duplicateCount) 个"
+                 + "（\(review.groups.count) 组）· "
+                 + "非同名 \(review.nonDuplicateCount) 个")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text("已选同名 \(selectedCount) 个，"
+                 + "将导入 \(importCount) 个，"
+                 + "跳过 \(skippedCount) 个")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 16,
+                                         style: .continuous))
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 14)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func groupHeader(
+        _ group: DuplicateImportGroup) -> some View {
+        let groupKeys = Set(group.files.map { $0.dedupeKey })
+        let allSelected = groupKeys.isSubset(of: selectedKeys)
+        return HStack {
+            Text("\(group.key) · \(group.files.count) 个同名")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button(allSelected ? "取消本组" : "本组全选") {
+                if allSelected {
+                    selectedKeys.subtract(groupKeys)
+                } else {
+                    selectedKeys.formUnion(groupKeys)
+                }
+            }
+            .font(.footnote.bold())
+            .textCase(nil)
+        }
+    }
+
+    private func fileRow(_ file: VideoFile) -> some View {
+        let selected = selectedKeys.contains(file.dedupeKey)
+        let parentName = file.parentCID.flatMap {
+            review.parentNames[$0]
+        }
+        return Button {
+            if selected {
+                selectedKeys.remove(file.dedupeKey)
+            } else {
+                selectedKeys.insert(file.dedupeKey)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: selected
+                      ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 26))
+                    .foregroundStyle(selected
+                                     ? Color.accentColor
+                                     : Color.secondary)
+                    .frame(width: 34, height: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(file.name)
+                        .font(.system(size: 16))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text([file.sizeText,
+                          parentName.map { "在「\($0)」" }]
+                        .compactMap { $0 }
+                        .joined(separator: " · "))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(selected ? "已勾选" : "未勾选") \(file.name)")
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            Text("将导入 \(importCount) 个"
+                 + "（非同名 \(review.nonDuplicateCount) + "
+                 + "已选同名 \(selectedCount)），"
+                 + "跳过 \(skippedCount) 个")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                let keys = selectedKeys
+                dismiss()
+                store.confirmDuplicateImport(selectedKeys: keys)
+            } label: {
+                Text("按所选导入")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 54)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity)
+        .background(.ultraThinMaterial)
     }
 }

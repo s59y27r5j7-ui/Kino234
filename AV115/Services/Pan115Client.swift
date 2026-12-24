@@ -922,11 +922,14 @@ struct Pan115Client {
         onProgress: @escaping (_ directoriesScanned: Int, _ videosFound: Int) -> Void
     ) async throws -> (videos: [VideoFile],
                        subtitles: [SubtitleFile],
-                       directories: [(cid: String, name: String)]) {
+                       directories: [(cid: String, name: String,
+                                      parentCID: String?)]) {
         var videos: [VideoFile] = []
         var subtitles: [SubtitleFile] = []
-        var directories: [(cid: String, name: String)] = []
-        var queue: [(cid: String, name: String)] = [(rootCID, "")]
+        var directories: [(cid: String, name: String,
+                           parentCID: String?)] = []
+        var queue: [(cid: String, name: String,
+                     parentCID: String?)] = [(rootCID, "", nil)]
         var visited: Set<String> = []
         var scanned = 0
         // 下标推进代替 removeFirst：后者每次搬移整个数组，
@@ -944,7 +947,7 @@ struct Pan115Client {
             scanned += 1
             for item in items {
                 if item.isDirectory {
-                    queue.append((item.cid, item.name))
+                    queue.append((item.cid, item.name, current.cid))
                 } else if item.isVideo {
                     var video = Self.videoFile(
                         from: item, parentCID: current.cid)

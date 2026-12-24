@@ -9,7 +9,10 @@ import UIKit
 struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var playbackRequest: PlaybackRequest?
-    @State private var sortOrder: LibrarySortOrder = .recentlyAdded
+    /// 媒体库首页自己的排序记忆（与识别影片网格页
+    /// 各记各的，互不影响）。
+    @State private var sortOrder: LibrarySortOrder =
+        LibrarySortOrder.persisted(key: "library-home")
 
     private var visible: [LibraryEntry] { store.visibleEntries }
 
@@ -55,6 +58,15 @@ struct LibraryView: View {
             .playerCover(item: $playbackRequest, store: store)
         }
         .immersiveStatusBar()
+        .onChange(of: sortOrder) { order in
+            order.persist(key: "library-home")
+        }
+        .onChange(of: store.sortPreferencesRevision) { _ in
+            // 整库恢复替换了排序偏好：已打开页面立即
+            // 按备份里的排序显示。
+            sortOrder = LibrarySortOrder.persisted(
+                key: "library-home")
+        }
     }
 
     // MARK: 头部
@@ -181,7 +193,8 @@ struct LibraryView: View {
             SectionHeaderLink(title: "最近观看",
                               count: watching.count) {
                 EntryGridView(title: "最近观看",
-                              entries: watching.map { $0.entry })
+                              entries: watching.map { $0.entry },
+                              sortStorageKey: "recent")
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 // LazyHStack：只创建可见卡片。此前普通 HStack
@@ -299,7 +312,8 @@ struct LibraryView: View {
                          screenWidth: screenWidth) {
             EntryGridView(title: "识别影片",
                           entries: identifiedEntries,
-                          moveMode: .toFolder)
+                          moveMode: .toFolder,
+                          sortStorageKey: "recognized")
         }
     }
 
@@ -534,8 +548,10 @@ struct TagCapsuleGrid: View {
         LazyVGrid(columns: columns, spacing: 10) {
             ForEach(formatGroups, id: \.value) { group in
                 NavigationLink {
-                    EntryGridView(title: group.value,
-                                  entries: group.entries)
+                    EntryGridView(
+                        title: group.value,
+                        entries: group.entries,
+                        sortStorageKey: "format:\(group.value)")
                 } label: {
                     capsule(text: group.value,
                             count: group.entries.count,
@@ -546,8 +562,10 @@ struct TagCapsuleGrid: View {
             }
             ForEach(genreGroups, id: \.value) { group in
                 NavigationLink {
-                    EntryGridView(title: group.value,
-                                  entries: group.entries)
+                    EntryGridView(
+                        title: group.value,
+                        entries: group.entries,
+                        sortStorageKey: "genre:\(group.value)")
                 } label: {
                     capsule(text: group.value,
                             count: group.entries.count,
@@ -630,7 +648,24 @@ struct EntryGridView: View {
     let title: String
     let entries: [LibraryEntry]
     var moveMode: EntryGridMoveMode = .none
-    @State private var sortOrder: LibrarySortOrder = .recentlyAdded
+    /// 本页排序记忆键：每页各记各的（识别影片/
+    /// 类型/演员/文件夹互不串），返回重进/重开
+    /// App 仍是用户上次在本页选的排序。
+    let sortStorageKey: String
+    @State private var sortOrder: LibrarySortOrder
+
+    init(title: String,
+         entries: [LibraryEntry],
+         moveMode: EntryGridMoveMode = .none,
+         sortStorageKey: String? = nil) {
+        self.title = title
+        self.entries = entries
+        self.moveMode = moveMode
+        let key = sortStorageKey ?? "grid:\(title)"
+        self.sortStorageKey = key
+        _sortOrder = State(
+            initialValue: LibrarySortOrder.persisted(key: key))
+    }
     @State private var playbackRequest: PlaybackRequest?
     @State private var isSelecting = false
     @State private var selectedCodes: Set<String> = []
@@ -835,6 +870,13 @@ struct EntryGridView: View {
         } message: {
             Text("只删除媒体库导入记录，不会删除 115 网盘源文件。")
         }
+        .onChange(of: sortOrder) { order in
+            order.persist(key: sortStorageKey)
+        }
+        .onChange(of: store.sortPreferencesRevision) { _ in
+            sortOrder = LibrarySortOrder.persisted(
+                key: sortStorageKey)
+        }
         .onChange(of: store.classificationCompletion) { completion in
             // 本页发起的归类完成：清勾选退多选并提示；
             // 其他网格页不认领。取消归类不走这里，勾选保留。
@@ -888,7 +930,9 @@ struct EntryGridView: View {
                                 entries: store
                                     .entriesInUncategorizedFolder(
                                         folder.id),
-                                moveMode: .inFolder(folder.id))
+                                moveMode: .inFolder(folder.id),
+                                sortStorageKey:
+                                    "folder:\(folder.id)")
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "folder.fill")
@@ -1446,7 +1490,9 @@ struct UncategorizedView: View {
                             title: folder.name,
                             entries: store
                                 .entriesInUncategorizedFolder(folder.id),
-                            moveMode: .inFolder(folder.id))
+                            moveMode: .inFolder(folder.id),
+                            sortStorageKey:
+                                "folder:\(folder.id)")
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "folder.fill")
@@ -1504,7 +1550,8 @@ struct UncategorizedView: View {
                               count: ungrouped.count) {
                 EntryGridView(title: "未归类",
                               entries: ungrouped,
-                              moveMode: .toFolder)
+                              moveMode: .toFolder,
+                              sortStorageKey: "uncategorized")
             }
             Text("点右上角进入列表，「选择」后可批量移动到文件夹。")
                 .font(.footnote)
@@ -1910,6 +1957,21 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
         }
     }
 
+    /// 每页排序记忆：UserDefaults 按页键存 rawValue，
+    /// 没选过/存的值无效时默认添加时间。
+    static func persisted(key: String) -> LibrarySortOrder {
+        let raw = UserDefaults.standard.string(
+            forKey: LibrarySortPreferenceStore.defaultsPrefix + key)
+        return raw.flatMap(LibrarySortOrder.init(rawValue:))
+            ?? .recentlyAdded
+    }
+
+    func persist(key: String) {
+        UserDefaults.standard.set(
+            rawValue,
+            forKey: LibrarySortPreferenceStore.defaultsPrefix + key)
+    }
+
     func sorted(_ entries: [LibraryEntry]) -> [LibraryEntry] {
         switch self {
         case .recentlyAdded:
@@ -1942,7 +2004,7 @@ enum CategoryDimension: String, CaseIterable, Identifiable {
     case actress
 
     var id: String { rawValue }
-    var title: String { "女优" }
+    var title: String { "演员" }
     var systemImage: String { "person.crop.rectangle" }
 
     func values(for entry: LibraryEntry) -> [String] {
@@ -1976,6 +2038,12 @@ struct ActressGridView: View {
     @State private var searchText = ""
     /// 归类模式点选的目标演员（待弹窗确认改名与否）。
     @State private var classifyTarget: String?
+    /// 当前分类页签：女优 / 女演员。归类选目标时
+    /// 同样可切换，从任一分类里选目标。
+    @State private var selectedCategory:
+        ActressProfileCategory = .actress
+    /// 长按编辑头像的目标。
+    @State private var editorTarget: ActressAvatarEditTarget?
 
     // 自适应列数：iPad regular 头像更大，头像保持 1:1。
     private var columns: [GridItem] {
@@ -1984,25 +2052,46 @@ struct ActressGridView: View {
     }
 
     private var groups: [(value: String, entries: [LibraryEntry])] {
-        let all = store.actressGroups
+        // 先按当前分类页签过滤（未选过分类的默认女优），
+        // 再按搜索词过滤；两类内部都保持影片数降序
+        // （actressGroups 已按部数排序，过滤不改顺序）。
+        let inCategory = store.actressGroups.filter {
+            store.actressCategory(for: $0.value)
+                == selectedCategory
+        }
         let keyword = searchText.trimmingCharacters(in: .whitespaces)
-        guard showSearch, !keyword.isEmpty else { return all }
-        return all.filter {
+        guard showSearch, !keyword.isEmpty else { return inCategory }
+        return inCategory.filter {
             $0.value.localizedCaseInsensitiveContains(keyword)
         }
+    }
+
+    /// 女优 | 女演员分段：预览图位置在标题下方，
+    /// 手机全宽、iPad 限宽居左，不拉满大屏。
+    private var categoryPicker: some View {
+        Picker("演员分类", selection: $selectedCategory) {
+            ForEach(ActressProfileCategory.allCases) { category in
+                Text(category.title).tag(category)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 420)
+        .padding(.horizontal, AppTheme.pagePadding)
+        .padding(.top, 12)
     }
 
     var body: some View {
         let actressGroups = groups
         return VStack(alignment: .leading, spacing: 0) {
             header
+            categoryPicker
             if let pending = store.pendingClassification {
                 classificationBanner(count: pending.codes.count)
             }
             if store.isRefreshingActressInfo {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在补齐女优头像…")
+                    Text("正在补齐演员头像…")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -2018,8 +2107,11 @@ struct ActressGridView: View {
                 EmptyStateView(
                     systemImage: "person.crop.rectangle",
                     title: searchText.isEmpty
-                        ? "暂无女优分类" : "没有符合条件的女优",
-                    message: "刮削成功后会自动按主演女优聚合到这里。")
+                        ? "暂无\(selectedCategory.title)"
+                        : "没有符合条件的\(selectedCategory.title)",
+                    message: selectedCategory == .actress
+                        ? "刮削成功后会自动按主演聚合到这里，长按卡片可编辑头像或改分类。"
+                        : "在女优页长按卡片选「改为女演员」，或编辑头像保存后选女演员，她会出现在这里。")
                 Spacer()
             } else {
                 ScrollView {
@@ -2035,6 +2127,9 @@ struct ActressGridView: View {
                                 }
                                 .buttonStyle(
                                     PressScaleButtonStyle(scale: 0.97))
+                                .contextMenu {
+                                    actressMenu(group)
+                                }
                             } else {
                                 NavigationLink {
                                     CategoryEntriesView(
@@ -2045,6 +2140,9 @@ struct ActressGridView: View {
                                 }
                                 .buttonStyle(
                                     PressScaleButtonStyle(scale: 0.97))
+                                .contextMenu {
+                                    actressMenu(group)
+                                }
                             }
                         }
                     }
@@ -2059,7 +2157,50 @@ struct ActressGridView: View {
         .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .animation(AppAnimation.standard, value: showSearch)
+        .animation(AppAnimation.standard, value: selectedCategory)
+        .sheet(item: $editorTarget) { target in
+            ActressAvatarEditorView(target: target)
+                .environmentObject(store)
+                .liquidGlassSheet()
+                .presentationDetents([.large])
+        }
         .immersiveStatusBar()
+    }
+
+    /// 长按卡片菜单：编辑头像 / 改分类 / 删自定义头像。
+    /// 普通点按与归类点选不受影响（长按才出菜单）。
+    @ViewBuilder
+    private func actressMenu(
+        _ group: (value: String, entries: [LibraryEntry])
+    ) -> some View {
+        Button {
+            editorTarget = ActressAvatarEditTarget(
+                name: group.value, entries: group.entries)
+        } label: {
+            Label("编辑头像", systemImage: "person.crop.square")
+        }
+        if store.actressCategory(for: group.value) == .actress {
+            Button {
+                store.setActressCategory(
+                    group.value, category: .performer)
+            } label: {
+                Label("改为女演员", systemImage: "person.2")
+            }
+        } else {
+            Button {
+                store.setActressCategory(
+                    group.value, category: .actress)
+            } label: {
+                Label("改为女优", systemImage: "person")
+            }
+        }
+        if store.customAvatarKey(for: group.value) != nil {
+            Button(role: .destructive) {
+                store.deleteCustomAvatar(name: group.value)
+            } label: {
+                Label("删除自定义头像", systemImage: "trash")
+            }
+        }
     }
 
     /// 归类模式顶部横幅：已选数量 + 取消（回来源页，
@@ -2140,7 +2281,13 @@ struct ActressGridView: View {
                                 .compactMap {
                                     $0.metadata?.leadActressAvatarURL
                                 }
-                                .first { !$0.isEmpty })
+                                .first { !$0.isEmpty },
+                        customAvatarKey: store.customAvatarKey(
+                            for: group.value),
+                        revision: Int(
+                            store.actressProfile(for: group.value)?
+                                .updatedAt
+                                .timeIntervalSince1970 ?? 0))
                 }
                 .clipped()
                 .cornerRadius(12)
@@ -2162,7 +2309,7 @@ struct ActressGridView: View {
 
     private var header: some View {
         HStack(alignment: .center) {
-            Text("女优")
+            Text("演员")
                 .font(.system(size: 34, weight: .bold))
                 .foregroundStyle(.primary)
             Spacer()
@@ -2173,7 +2320,7 @@ struct ActressGridView: View {
                     if !showSearch { searchText = "" }
                 }
             }
-            .accessibilityLabel(showSearch ? "关闭搜索" : "搜索女优")
+            .accessibilityLabel(showSearch ? "关闭搜索" : "搜索演员")
         }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
@@ -2183,7 +2330,7 @@ struct ActressGridView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("搜索女优名字", text: $searchText)
+            TextField("搜索\(selectedCategory.title)名字", text: $searchText)
                 .foregroundStyle(.primary)
                 .autocorrectionDisabled()
             if !searchText.isEmpty {
@@ -2219,7 +2366,8 @@ struct CategoryEntriesView: View {
         EntryGridView(
             title: value,
             entries: store.actressGroups
-                .first(where: { $0.value == value })?.entries ?? [])
+                .first(where: { $0.value == value })?.entries ?? [],
+            sortStorageKey: "actress:\(value)")
             .immersiveStatusBar()
     }
 }

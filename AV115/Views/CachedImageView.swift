@@ -80,6 +80,17 @@ enum CoverImageLoader {
         cache.removeAllObjects()
     }
 
+    /// 取消在途图片加载（整库恢复换封面目录时用）：
+    /// 避免恢复前开始下载的旧封面在目录替换后又写回
+    /// 新封面目录，破坏以备份为准。
+    static func cancelInFlightLoads() {
+        lock.lock()
+        let tasks = Array(inFlight.values)
+        inFlight = [:]
+        lock.unlock()
+        for task in tasks { task.cancel() }
+    }
+
     /// 加载并处理图片：内存命中直接返回；否则后台读本地缓存
     /// 文件（缺失才下载落盘），降采样解码，必要时裁右半正面，
     /// 结果写入内存缓存。cacheKey 为磁盘缓存键。
@@ -302,13 +313,18 @@ struct CachedImageView: View {
     }
 }
 
-/// 主演女优大头照：只用 JavDB 刮削到的真实头像（登录后 API
-/// actors 的 avatar_url，刮削时落本地缓存，离线可看）。
-/// 没有头像就显示占位（人物图标 + 首字），绝不拿作品封面冒充；
-/// 重新刮削补到头像后自动显示。方形裁切填满，尺寸受控不溢出。
+/// 演员头像：自定义头像（高清帧截取）优先，其次
+/// JavDB 刮削真头像；都没有显示占位（人物图标 + 首字）。
+/// 自定义与 JavDB 显示规格完全一致：方形填满、无边框
+/// 无标记，由外层统一圆角裁切。自定义文件缺失时
+/// 自动回退 JavDB，不留空洞。
 struct ActressAvatarView: View {
     let name: String
     let avatarURL: String?
+    var customAvatarKey: String? = nil
+    /// 档案更新版本（updatedAt 时间戳）：换头像后
+    /// memoryKey 变化强制重读，不显示旧图。
+    var revision: Int = 0
     @State private var image: UIImage?
 
     var body: some View {
@@ -343,17 +359,31 @@ struct ActressAvatarView: View {
                     return
                 }
                 if image != nil { image = nil }
-                let loaded = await CoverImageLoader.load(
-                    memoryKey: memoryKey,
-                    cacheKey: CoverCache.avatarCacheKey(for: name),
-                    urlString: avatarURL,
-                    maxPixelDimension: 360, cropRightHalf: false)
+                var loaded: UIImage?
+                if let customAvatarKey {
+                    loaded = await CoverImageLoader.load(
+                        memoryKey: memoryKey,
+                        cacheKey: customAvatarKey,
+                        urlString: nil,
+                        maxPixelDimension: 720,
+                        cropRightHalf: false)
+                }
+                if loaded == nil {
+                    loaded = await CoverImageLoader.load(
+                        memoryKey: memoryKey,
+                        cacheKey: CoverCache.avatarCacheKey(
+                            for: name),
+                        urlString: avatarURL,
+                        maxPixelDimension: 720,
+                        cropRightHalf: false)
+                }
                 guard !Task.isCancelled else { return }
                 image = loaded
             }
     }
 
     private var memoryKey: String {
-        "avatar|\(name)|\(avatarURL ?? "")|360"
+        "avatar|\(name)|\(customAvatarKey ?? "")"
+            + "|\(avatarURL ?? "")|r\(revision)"
     }
 }

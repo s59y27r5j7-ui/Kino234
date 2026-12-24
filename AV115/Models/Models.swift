@@ -278,6 +278,11 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     var manualCategoryActress: String? = nil
     /// 手动归类最后修改时间（备份合并判断用）。旧缓存无此字段。
     var manualCategoryUpdatedAt: Date? = nil
+    /// 同名检测时用户勾选 2+ 个前七位相同文件而强制
+    /// 合并成的条目键（如 DLDSS-5）。这类条目不按该键
+    /// 刮削，以文件名兜底信息显示，详情里列全部勾选文件。
+    /// 旧缓存无此字段，Optional 兼容解码。
+    var duplicateGroupKey: String? = nil
 
     /// 女优分类归属：手动归类优先，其次实际主演。
     var effectiveCategoryActress: String? {
@@ -317,6 +322,9 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 已识别。文件名兜底（未刮削/刮削失败落兜底）、
     /// pending、failed、无 metadata 均为未识别，进「未归类」。
     var isIdentified: Bool {
+        if duplicateGroupKey != nil, !files.isEmpty {
+            return true
+        }
         // 手动演员归类过的视为已识别：从未归类/未识别移出，
         // 即使原是文件名兜底或刮削未达标、之后重刮失败，
         // 归类不弹回。
@@ -424,6 +432,9 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 失败/待刮削/番号不一致/无封面的条目只出现在「失败」页，不进影片库。
     /// 用户手动匹配确认过的条目视为番号已确认，只要求有封面。
     var isLibraryVisible: Bool {
+        if duplicateGroupKey != nil, !files.isEmpty {
+            return true
+        }
         // 手动归类过的恒可见：保证出现在目标演员名下，
         // 不因无封面/番号不一致/重刮状态被藏回失败页。
         if let category = manualCategoryActress?
@@ -482,6 +493,39 @@ struct ImportedFolderRecord: Codable, Hashable {
     var cid: String
     var name: String
     var importedAt: Date
+    /// 父目录 cid（扫描时记录，递归统计主/子文件夹
+    /// 已导入数量用）。旧缓存无此字段。
+    var parentCID: String? = nil
+    /// 最近一次递归扫描到的视频总数（含全部子文件夹）。
+    /// 旧缓存无此字段，徽标退回旧逻辑。
+    var totalVideoCount: Int? = nil
+    /// 最近一次扫描后该目录递归范围内已在库的视频数。
+    /// 显示时还会按当前库动态复算，此字段作兜底。
+    var importedVideoCount: Int? = nil
+}
+
+/// 演员分类：女优（默认）/ 女演员。用户编辑头像后
+/// 首次选择，或长按卡片改分类；未选过的一律在女优页。
+enum ActressProfileCategory: String, Codable, CaseIterable,
+                             Identifiable {
+    case actress = "女优"
+    case performer = "女演员"
+    var id: String { rawValue }
+    var title: String { rawValue }
+}
+
+/// 演员档案：按分类演员名（effectiveCategoryActress）
+/// 精确键控。保存分类、是否已由用户选过分类、自定义
+/// 头像文件键。旧缓存无档案时全部默认女优、无自定义头像。
+struct ActressProfile: Codable, Hashable, Identifiable {
+    var name: String
+    var category: ActressProfileCategory = .actress
+    var categoryChosen: Bool = false
+    /// 自定义头像文件键（CoverCache 自定义头像目录内
+    /// 文件名去 .jpg，形如 custom-avatar-<uuid>）。
+    var customAvatarKey: String? = nil
+    var updatedAt: Date = Date()
+    var id: String { name }
 }
 
 /// 本地缓存文件结构。
@@ -500,6 +544,9 @@ struct LibraryCache: Codable {
     /// 播放页字幕面板里可手动挂载对应。旧缓存没有此字段，
     /// Optional 保证兼容解码。
     var unmatchedSubtitles: [SubtitleFile]?
+    /// 演员档案（分类 + 自定义头像键），按演员名键控。
+    /// 旧缓存没有此字段，Optional 保证兼容解码。
+    var actressProfiles: [String: ActressProfile]? = nil
 }
 
 /// 双/多女主待选主演员：刮削后排队弹窗，
@@ -531,4 +578,49 @@ struct PendingClassification: Equatable {
 struct ClassificationCompletion: Equatable {
     var token: UUID
     var message: String
+}
+
+/// 每页排序偏好的 UserDefaults 存储。键形如
+/// `sortOrder.recognized`，值是 LibrarySortOrder 的
+/// rawValue。备份导出/整库恢复共用这里的快照与替换，
+/// 避免各处硬编码前缀导致恢复时漏清旧排序。
+enum LibrarySortPreferenceStore {
+    static let defaultsPrefix = "sortOrder."
+    static let validRawValues: Set<String> = [
+        "recentlyAdded", "releaseDate", "rating", "code"
+    ]
+
+    /// 当前全部每页排序（页键 -> rawValue）。
+    /// 只收合法值；非法旧值不进备份，恢复后该页
+    /// 回到默认添加时间。
+    static func snapshot() -> [String: String] {
+        var result: [String: String] = [:]
+        for (key, value) in UserDefaults.standard
+            .dictionaryRepresentation() {
+            guard key.hasPrefix(defaultsPrefix),
+                  let raw = value as? String,
+                  validRawValues.contains(raw) else { continue }
+            let pageKey = String(key.dropFirst(defaultsPrefix.count))
+            if !pageKey.isEmpty {
+                result[pageKey] = raw
+            }
+        }
+        return result
+    }
+
+    /// 整库恢复时以备份为准替换全部排序偏好：
+    /// 先删光现有 sortOrder.*，再写入备份里的。
+    /// 备份没有的页面恢复后用默认添加时间。
+    /// 只动排序键，不碰账号、隐私开关等其他 defaults。
+    static func replace(with preferences: [String: String]) {
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix(defaultsPrefix) {
+            defaults.removeObject(forKey: key)
+        }
+        for (pageKey, raw) in preferences
+        where !pageKey.isEmpty && validRawValues.contains(raw) {
+            defaults.set(raw, forKey: defaultsPrefix + pageKey)
+        }
+    }
 }

@@ -592,7 +592,13 @@ struct DetailView: View {
         return VStack(spacing: 8) {
             ActressAvatarView(
                 name: name,
-                avatarURL: isLead ? metadata.leadActressAvatarURL : nil)
+                avatarURL: isLead
+                    ? metadata.leadActressAvatarURL : nil,
+                customAvatarKey: store.customAvatarKey(
+                    for: name),
+                revision: Int(
+                    store.actressProfile(for: name)?
+                        .updatedAt.timeIntervalSince1970 ?? 0))
                 .frame(width: 72, height: 72)
                 .clipShape(Circle())
                 .overlay {
@@ -939,8 +945,10 @@ struct FlowTags: View {
             ForEach(tags, id: \.self) { tag in
                 if let entriesByTag {
                     NavigationLink {
-                        EntryGridView(title: tag,
-                                      entries: entriesByTag[tag] ?? [])
+                        EntryGridView(
+                            title: tag,
+                            entries: entriesByTag[tag] ?? [],
+                            sortStorageKey: "tag:\(tag)")
                     } label: {
                         MetaCapsule(text: tag)
                     }
