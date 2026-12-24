@@ -121,10 +121,6 @@ final class LibraryStore: ObservableObject {
     /// 备份导出/导入/同步状态文案（设置页显示）。
     @Published var backupStatusText: String = ""
     @Published var isBackupWorking = false
-    /// 整库恢复替换排序偏好后递增，已打开的网格页
-    /// 据此重读本页排序，不用退出重进才生效。
-    @Published private(set) var sortPreferencesRevision = 0
-
     // 派生数据缓存：ObservableObject 任一 @Published 变化都会让
     // 全部观察视图重算 body；此前每次 body 都全量过滤/分组/
     // 排序整个媒体库（visible/failed/类型/女优/继续观看），
@@ -3666,117 +3662,6 @@ final class LibraryStore: ObservableObject {
     }
 
 
-    /// 当前内存片库状态快照（整库恢复失败回滚用）。
-    private func currentLibraryCacheSnapshot() -> LibraryCache {
-        LibraryCache(
-            entries: entries,
-            unrecognizedFiles: unrecognizedFiles,
-            lastScanRootName: lastScanRootName,
-            lastScanDate: lastScanDate,
-            playbackProgress: playbackProgressByCode,
-            importedFolders: importedFolders,
-            uncategorizedFolders: uncategorizedFolders,
-            unmatchedSubtitles: unmatchedSubtitles,
-            actressProfiles: actressProfiles)
-    }
-
-    /// 主缓存与回退缓存一起写同一份状态：整库恢复后
-    /// 若只换主文件、回退文件还是旧片库，主文件损坏
-    /// 时会把导入前的库“恢复”回来，违背以备份为准。
-    private func writeCacheDataToBothFiles(_ data: Data) throws {
-        try data.write(to: cacheFileURL, options: .atomic)
-        try data.write(to: cacheBackupURL, options: .atomic)
-    }
-
-    /// 整库精确恢复提交：调用前备份包已完整校验、
-    /// 图片已解到暂存目录。这里把封面目录、自定义
-    /// 头像目录、片库缓存文件、每页排序作为一个
-    /// 事务整体替换；任一步失败都回滚到导入前状态
-    /// 并抛错，绝不留下半合并的片库。
-    /// 不碰账号凭据/登录状态/隐私与 App 上锁开关。
-    /// 返回非 nil 时是恢复成功后的旧图清理警告。
-    func commitExactBackupRestore(
-        cache: LibraryCache,
-        sortPreferences: [String: String],
-        stagedCovers: URL,
-        stagedCustomAvatars: URL
-    ) throws -> String? {
-        let oldCache = currentLibraryCacheSnapshot()
-        let oldSortPreferences =
-            LibrarySortPreferenceStore.snapshot()
-        // 先编码新旧状态，编码失败时还没动任何东西。
-        let newData = try JSONEncoder().encode(cache)
-        let oldData = try JSONEncoder().encode(oldCache)
-
-        // 丢弃待写快照并等在途存盘写完，防止旧状态
-        // 在恢复提交后被异步存盘写回来。
-        pendingCacheSnapshot = nil
-        saveQueue.sync {}
-
-        let swap = try CoverCache.shared.swapImageDirectories(
-            stagedCovers: stagedCovers,
-            stagedCustomAvatars: stagedCustomAvatars)
-        do {
-            try writeCacheDataToBothFiles(newData)
-            LibrarySortPreferenceStore.replace(
-                with: sortPreferences)
-        } catch {
-            // 回滚排序、缓存文件与图片目录；回滚本身
-            // 再失败时如实说明，不假装已恢复原样。
-            LibrarySortPreferenceStore.replace(
-                with: oldSortPreferences)
-            var rollbackProblems: [String] = []
-            do {
-                try writeCacheDataToBothFiles(oldData)
-            } catch {
-                rollbackProblems.append("片库缓存文件")
-            }
-            do {
-                try CoverCache.shared
-                    .rollbackImageDirectories(swap)
-            } catch {
-                rollbackProblems.append("封面/头像目录")
-            }
-            if rollbackProblems.isEmpty {
-                throw KinoBackupError.message(
-                    "恢复失败，已回滚到导入前片库："
-                    + error.localizedDescription)
-            }
-            throw KinoBackupError.message(
-                "恢复失败且回滚未完全成功（"
-                + rollbackProblems.joined(separator: "、")
-                + "），请勿继续导入，先导出当前备份留底："
-                + error.localizedDescription)
-        }
-
-        // 文件层已提交成功，再整体换内存状态。
-        entries = cache.entries
-        unrecognizedFiles = cache.unrecognizedFiles
-        lastScanRootName = cache.lastScanRootName
-        lastScanDate = cache.lastScanDate
-        playbackProgressByCode = cache.playbackProgress ?? [:]
-        importedFolders = cache.importedFolders ?? []
-        uncategorizedFolders = cache.uncategorizedFolders ?? []
-        unmatchedSubtitles = cache.unmatchedSubtitles ?? []
-        actressProfiles = cache.actressProfiles ?? [:]
-        // 清掉引用旧片库的临时状态，避免恢复后待选
-        // 主演员/同名勾选/网盘勾选指向已移除的记录。
-        pendingLeadChoices = []
-        pendingDuplicateImport = nil
-        pendingClassification = nil
-        classificationCompletion = nil
-        importSelection = [:]
-        folderImportCounts = [:]
-        sortPreferencesRevision += 1
-        bumpCoverRevision()
-        CoverImageLoader.cancelInFlightLoads()
-        CoverImageLoader.clearMemoryCache()
-
-        // 最后删导入前的图片目录。删除失败不推翻已
-        // 成功的恢复，只返回警告让用户知道占了空间。
-        return CoverCache.shared.finishImageDirectorySwap(swap)
-    }
-
     /// 旧版本缓存（Documents/library-cache.json）迁移到持久目录。
     private func migrateLegacyCacheIfNeeded() {
         let fm = FileManager.default
@@ -3981,24 +3866,20 @@ final class CoverCache {
         }
     }
 
+    /// 把备份包解出的自定义头像落进头像目录
+    /// （校验是图片才收，覆盖同键旧图）。
+    /// 文件缺失/损坏返回 false，调用方跳过该档案。
+    @discardableResult
+    func restoreCustomAvatarFile(from source: URL,
+                                 key: String) -> Bool {
+        guard let data = try? Data(contentsOf: source),
+              !data.isEmpty else { return false }
+        return storeCustomAvatar(data: data, key: key)
+    }
+
     func removeCustomAvatar(key: String) {
         try? FileManager.default.removeItem(
             at: customAvatarFileURL(for: key))
-    }
-
-    /// 备份导入权威覆盖后清理不在备份内的旧自定义头像。
-    func pruneCustomAvatars(keeping keys: Set<String>) {
-        let fm = FileManager.default
-        let names = (try? fm.contentsOfDirectory(
-            atPath: customAvatarDirectory.path)) ?? []
-        for name in names where name.hasSuffix(".jpg") {
-            let key = String(name.dropLast(4))
-            if !keys.contains(key) {
-                try? fm.removeItem(
-                    at: customAvatarDirectory
-                        .appendingPathComponent(name))
-            }
-        }
     }
 
     func clearCustomAvatars() {
@@ -4006,157 +3887,6 @@ final class CoverCache {
             at: customAvatarDirectory)
     }
 
-
-    // MARK: 整库恢复图片目录事务
-
-    /// 一次图片目录替换的回滚凭据：导入前的封面/
-    /// 自定义头像目录被整体移到 rollbackRoot 下，
-    /// 提交成功后删除，失败时原样移回。
-    struct ImageDirectorySwap {
-        let rollbackRoot: URL
-        let hadCovers: Bool
-        let hadCustomAvatars: Bool
-        // 记录每一步是否真的完成：回滚只处理已移动/
-        // 已换上的目录，避免某步 move 失败时误删
-        // 还在原位的旧目录。
-        var movedOldCovers = false
-        var movedOldCustomAvatars = false
-        var installedNewCovers = false
-        var installedNewCustomAvatars = false
-    }
-
-    private var coversDirectoryURL: URL {
-        LibraryStore.persistentDirectory
-            .appendingPathComponent("Covers", isDirectory: true)
-    }
-
-    private var customAvatarsDirectoryURL: URL {
-        LibraryStore.persistentDirectory
-            .appendingPathComponent("CustomAvatars",
-                                    isDirectory: true)
-    }
-
-    /// 把暂存好的封面/自定义头像目录整体换到正式
-    /// 位置（同卷 rename，不逐文件拷贝）。旧目录
-    /// 先移入回滚区；中途失败自动移回旧目录再抛错。
-    func swapImageDirectories(
-        stagedCovers: URL,
-        stagedCustomAvatars: URL
-    ) throws -> ImageDirectorySwap {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: stagedCovers.path),
-              fm.fileExists(atPath: stagedCustomAvatars.path)
-        else {
-            throw KinoBackupError.message(
-                "备份图片暂存目录缺失，未导入，当前片库未改动")
-        }
-        let rollbackRoot = LibraryStore.persistentDirectory
-            .appendingPathComponent(
-                ".backup-rollback-\(UUID().uuidString)",
-                isDirectory: true)
-        try fm.createDirectory(
-            at: rollbackRoot, withIntermediateDirectories: true)
-        let coversURL = coversDirectoryURL
-        let avatarsURL = customAvatarsDirectoryURL
-        let hadCovers = fm.fileExists(atPath: coversURL.path)
-        let hadAvatars = fm.fileExists(atPath: avatarsURL.path)
-        var swap = ImageDirectorySwap(
-            rollbackRoot: rollbackRoot,
-            hadCovers: hadCovers,
-            hadCustomAvatars: hadAvatars)
-        do {
-            if hadCovers {
-                try fm.moveItem(
-                    at: coversURL,
-                    to: rollbackRoot.appendingPathComponent(
-                        "Covers", isDirectory: true))
-                swap.movedOldCovers = true
-            }
-            if hadAvatars {
-                try fm.moveItem(
-                    at: avatarsURL,
-                    to: rollbackRoot.appendingPathComponent(
-                        "CustomAvatars", isDirectory: true))
-                swap.movedOldCustomAvatars = true
-            }
-            try fm.moveItem(at: stagedCovers, to: coversURL)
-            swap.installedNewCovers = true
-            try fm.moveItem(
-                at: stagedCustomAvatars, to: avatarsURL)
-            swap.installedNewCustomAvatars = true
-        } catch {
-            // 换目录中途失败：按已完成步骤回滚。
-            do {
-                try rollbackImageDirectories(swap)
-            } catch {
-                throw KinoBackupError.message(
-                    "恢复图片目录失败且回滚未完全成功，"
-                    + "请勿继续导入，先导出当前备份留底："
-                    + error.localizedDescription)
-            }
-            throw KinoBackupError.message(
-                "恢复图片目录失败，已回滚到导入前状态："
-                + error.localizedDescription)
-        }
-        return swap
-    }
-
-    /// 回滚图片目录替换：删掉已换上的新目录，
-    /// 把回滚区里的旧目录原样移回。
-    func rollbackImageDirectories(
-        _ swap: ImageDirectorySwap
-    ) throws {
-        let fm = FileManager.default
-        let coversURL = coversDirectoryURL
-        let avatarsURL = customAvatarsDirectoryURL
-        if (swap.installedNewCovers || swap.movedOldCovers),
-           fm.fileExists(atPath: coversURL.path) {
-            try fm.removeItem(at: coversURL)
-        }
-        if (swap.installedNewCustomAvatars
-                || swap.movedOldCustomAvatars),
-           fm.fileExists(atPath: avatarsURL.path) {
-            try fm.removeItem(at: avatarsURL)
-        }
-        if swap.movedOldCovers {
-            try fm.moveItem(
-                at: swap.rollbackRoot.appendingPathComponent(
-                    "Covers", isDirectory: true),
-                to: coversURL)
-        }
-        if swap.movedOldCustomAvatars {
-            try fm.moveItem(
-                at: swap.rollbackRoot.appendingPathComponent(
-                    "CustomAvatars", isDirectory: true),
-                to: avatarsURL)
-        }
-        try? fm.removeItem(at: swap.rollbackRoot)
-    }
-
-    /// 提交成功后删除回滚区（导入前的旧封面/头像）。
-    /// 删除失败返回警告文案，不算恢复失败。
-    func finishImageDirectorySwap(
-        _ swap: ImageDirectorySwap
-    ) -> String? {
-        let fm = FileManager.default
-        do {
-            try fm.removeItem(at: swap.rollbackRoot)
-            return nil
-        } catch {
-            // 删不掉先移到临时目录等系统清理，避免旧图
-            // 长期留在持久目录占空间。
-            let trash = fm.temporaryDirectory
-                .appendingPathComponent(
-                    "noir-backup-rollback-\(UUID().uuidString)",
-                    isDirectory: true)
-            if (try? fm.moveItem(
-                    at: swap.rollbackRoot, to: trash)) != nil {
-                return nil
-            }
-            return "恢复已完成，但导入前的旧封面清理失败，"
-                + "暂时多占了一些存储空间。"
-        }
-    }
 
     func cachedData(for code: String) -> Data? {
         // 自定义头像存在独立目录（清封面缓存不误删），

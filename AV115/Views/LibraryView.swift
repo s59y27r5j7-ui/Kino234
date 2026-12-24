@@ -61,12 +61,6 @@ struct LibraryView: View {
         .onChange(of: sortOrder) { order in
             order.persist(key: "library-home")
         }
-        .onChange(of: store.sortPreferencesRevision) { _ in
-            // 整库恢复替换了排序偏好：已打开页面立即
-            // 按备份里的排序显示。
-            sortOrder = LibrarySortOrder.persisted(
-                key: "library-home")
-        }
     }
 
     // MARK: 头部
@@ -872,10 +866,6 @@ struct EntryGridView: View {
         }
         .onChange(of: sortOrder) { order in
             order.persist(key: sortStorageKey)
-        }
-        .onChange(of: store.sortPreferencesRevision) { _ in
-            sortOrder = LibrarySortOrder.persisted(
-                key: sortStorageKey)
         }
         .onChange(of: store.classificationCompletion) { completion in
             // 本页发起的归类完成：清勾选退多选并提示；

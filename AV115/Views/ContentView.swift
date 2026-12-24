@@ -28,10 +28,6 @@ struct ContentView: View {
     /// scenePhase 重锁（用户明确要求）。
     @State private var isLocked =
         UserDefaults.standard.bool(forKey: PrivacyKeys.appLock)
-    /// 从「文件」App 打开 .kinobackup 时先确认再恢复：
-    /// 整库精确恢复会移除备份里没有的本地记录，
-    /// 不能点开文件就直接覆盖当前片库。
-    @State private var pendingBackupImportURL: URL?
 
     var body: some View {
         Group {
@@ -73,47 +69,20 @@ struct ContentView: View {
                 .environmentObject(store)
                 .interactiveDismissDisabled(true)
         }
-        // 文件 App 里点 .kinobackup：先弹确认，说明整库
-        // 精确恢复的后果，用户确认后才导入。
+        // 文件 App 里点 .kinobackup 备份包直接导入合并。
         .onOpenURL { url in
             guard url.pathExtension.lowercased() == "kinobackup"
             else { return }
-            pendingBackupImportURL = url
-        }
-        .confirmationDialog(
-            "恢复备份？",
-            isPresented: Binding(
-                // App 上锁时不弹恢复确认，解锁后再弹，
-                // 避免绕过上锁直接覆盖片库。
-                get: { pendingBackupImportURL != nil && !isLocked },
-                set: { if !$0 && !isLocked {
-                    pendingBackupImportURL = nil
-                } }),
-            titleVisibility: .visible
-        ) {
-            Button("恢复成备份时样子", role: .destructive) {
-                guard let url = pendingBackupImportURL
-                else { return }
-                pendingBackupImportURL = nil
-                Task {
-                    do {
-                        _ = try await store.importBackupPackage(
-                            from: url, mode: .exactRestore)
-                        store.selectedTab = 3
-                    } catch {
-                        store.errorMessage =
-                            "备份恢复失败：\(error.localizedDescription)"
-                    }
+            Task {
+                do {
+                    _ = try await store.importBackupPackage(
+                        from: url, mode: .merge)
+                    store.selectedTab = 3
+                } catch {
+                    store.errorMessage =
+                        "备份包导入失败：\(error.localizedDescription)"
                 }
             }
-            Button("取消", role: .cancel) {
-                pendingBackupImportURL = nil
-            }
-        } message: {
-            Text("将导入「\(pendingBackupImportURL?.lastPathComponent ?? "备份包")」。"
-                 + "导入备份会恢复成备份时样子，"
-                 + "当前片库中备份里没有的记录会被移除，"
-                 + "115 源文件不受影响。账号登录与隐私开关不变。")
         }
     }
 
@@ -656,8 +625,6 @@ struct SettingsView: View {
     @State private var exportedBackupURL: URL?
     @State private var showBackupShare = false
     @State private var showBackupImporter = false
-    @State private var showBackupRestoreConfirm = false
-    @State private var pendingOpenBackupImporter = false
     @State private var backupResultMessage: String?
     @AppStorage("scrapeSource") private var scrapeSource = "apiFirst"
     @AppStorage("followDeviceOrientationV2")
@@ -951,31 +918,6 @@ struct SettingsView: View {
             }.value
             coverUsage = usage
         }
-        .confirmationDialog(
-            "恢复备份？",
-            isPresented: $showBackupRestoreConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("选择备份包并恢复", role: .destructive) {
-                // 等确认框收起后再打开文件选择器，
-                // 避免两个呈现互相顶掉导致点选无反应。
-                pendingOpenBackupImporter = true
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("导入备份会恢复成备份时样子，"
-                 + "当前片库中备份里没有的记录会被移除，"
-                 + "115 源文件不受影响。账号登录与隐私开关不变。"
-                 + "备份包校验不通过时不会改动当前片库。")
-        }
-        .onChange(of: showBackupRestoreConfirm) { shown in
-            guard !shown, pendingOpenBackupImporter else { return }
-            pendingOpenBackupImporter = false
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + 0.35) {
-                showBackupImporter = true
-            }
-        }
         .fileImporter(
             isPresented: $showBackupImporter,
             allowedContentTypes: [
@@ -991,10 +933,10 @@ struct SettingsView: View {
                     do {
                         backupResultMessage =
                             try await store.importBackupPackage(
-                                from: url, mode: .exactRestore)
+                                from: url, mode: .merge)
                     } catch {
                         backupResultMessage =
-                            "恢复失败：\(error.localizedDescription)"
+                            "导入失败：\(error.localizedDescription)"
                     }
                 }
             case .failure(let error):
@@ -1105,14 +1047,15 @@ struct SettingsView: View {
         }
     }
 
-    /// 备份：导出全部封面+片库状态为 .kinobackup 存
-    /// 手机本地/发另一台设备；导入是整库精确恢复，
-    /// 以备份为准，备份里没有的本地记录会被移除。
+    /// 备份：导出全部封面+视频信息+演员分类与自定义
+    /// 头像为 .kinobackup 存手机本地/发另一台设备；
+    /// 导入合并补全不重复、不覆盖手动主演，备份里的
+    /// 演员分类与自定义头像覆盖同名演员。
     private var backupCard: some View {
         SettingsGroup(
             title: "备份", icon: "externaldrive.fill.badge.checkmark",
             iconColor: .green,
-            footer: "备份包包含全部封面、影片资料、演员分类与自定义头像、字幕挂载、本地归类、未识别、已导入记录、播放进度和每页排序。导出后在分享面板选「存储到文件」存到手机本地，也可发给另一台装 Noir 的设备。导入备份会恢复成备份时样子，当前片库中备份里没有的记录会被移除，115 源文件不受影响；账号登录与隐私开关不变。") {
+            footer: "备份包包含全部封面图片与视频信息（番号/标题/女优/类型/字幕/本地归类/未识别），以及演员分类（女优/女演员）与自定义头像。导出后在分享面板选「存储到文件」存到手机本地，也可发给另一台装 Noir 的设备导入。导入是合并：已有影片按文件对上补全，不重复、不覆盖你手动改的主演；备份里的演员分类与自定义头像会同步覆盖同名演员，备份里没有的本地分类与头像保留。") {
             SettingsButtonRow(
                 icon: "square.and.arrow.up.fill", iconColor: .green,
                 title: store.isBackupWorking
@@ -1132,10 +1075,10 @@ struct SettingsView: View {
             SettingsDivider()
             SettingsButtonRow(
                 icon: "square.and.arrow.down.fill", iconColor: .blue,
-                title: "导入备份包（整库恢复）",
+                title: "导入备份包",
                 disabled: store.isBackupWorking
                     || store.isScanning || store.isScraping) {
-                showBackupRestoreConfirm = true
+                showBackupImporter = true
             }
             if !store.backupStatusText.isEmpty {
                 SettingsDivider()

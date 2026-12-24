@@ -2,52 +2,38 @@ import Foundation
 
 /// 备份导出/导入（.kinobackup）。
 ///
-/// 备份包含全部封面图片与片库状态（条目/番号/标题/
-/// 演员/类型/字幕挂载/文件 pickcode·fid/手动归类/
-/// 同名合并键/未识别/未归类文件夹/已导入文件夹记录
-/// 与数量/未匹配字幕/播放进度/演员分类与自定义头像/
-/// 每页排序/上次扫描信息）。
-///
-/// 导入是整库精确恢复，不是合并：备份时什么样，
-/// 恢复后就什么样，永远以导入的备份为准。本地片库
-/// 中备份里没有的记录、封面、自定义头像会被移除；
-/// 115 源文件不受影响。账号凭据、登录状态、隐私与
-/// App 上锁开关不在备份内，恢复时不动。
-///
-/// 原子性：先完整校验包与全部引用图片并解到暂存
-/// 目录，校验通过才整体替换图片目录+片库缓存+排序；
-/// 任一步失败回滚到导入前状态，不做部分合并。
+/// 备份包含全部封面图片与视频信息（番号/标题/女优/
+/// 类型/字幕标记/文件 pickcode·fid/本地归类/未识别
+/// 条目），以及演员档案（女优/女演员分类 + 自定义
+/// 头像），存手机本地、跨设备互通，导入能识别备份包
+/// （manifest magic 校验）。导入是合并（2.3.9 逻辑）：
+/// 按文件 pickcode/fid、其次番号匹配已有条目补全，
+/// 不重复建条目，不覆盖本地手动主演；备份里有的演员
+/// 档案覆盖同名本地档案，备份里没有的本地档案保留，
+/// 旧备份无档案字段时不触碰本地档案。
 enum BackupImportMode {
-    /// 整库精确恢复：以备份为准替换当前片库状态。
-    case exactRestore
+    /// 导入备份：合并补全，封面缺失或备份较新时写入。
+    case merge
 }
 
 extension LibraryStore {
 
     // MARK: - 导出备份
 
-    /// 导出全部封面+片库状态为 .kinobackup 文件
-    /// （临时目录），调用方用分享面板存到「文件」
-    /// App 本地或发给另一台设备。导入该包会把目标
-    /// 设备片库恢复成导出这一刻的样子。
+    /// 导出全部封面+信息为 .kinobackup 文件（临时目录），
+    /// 调用方用分享面板存到「文件」App 本地或发给另一台设备。
     func exportBackupPackage() async throws -> URL {
         guard !isBackupWorking else {
             throw KinoBackupError.message("备份正在处理中，请稍等")
         }
         isBackupWorking = true
-        backupStatusText = "正在打包备份（全部封面+片库状态）…"
+        backupStatusText = "正在打包备份（全部封面+视频信息）…"
         defer { isBackupWorking = false }
 
-        // 只导出文件头可识别的图片：缓存里若混有零字节/
-        // 损坏文件，带进包会让整包恢复校验失败；这类
-        // 缓存图本就显示不了，排除后其余片库照常恢复，
-        // 缺失封面之后可按需重下。
         let covers = CoverCache.shared.allCoverFiles()
-            .filter { Self.hasValidImageHeader(at: $0.url) }
         // 自定义头像只导出档案引用的文件，避免孤儿图进包。
-        // 头像文件已丢失的档案导出时清掉头像键，
-        // 避免备份包引用不存在的文件导致整包恢复失败；
-        // 分类信息照常保留。
+        // 头像文件已丢失/损坏的档案导出时清掉头像键，
+        // 分类照常保留，避免备份引用不存在的图片。
         let profiles = actressProfiles.values
             .sorted { $0.name < $1.name }
             .map { profile -> ActressProfile in
@@ -77,8 +63,7 @@ extension LibraryStore {
                         modifiedAt: attrs?[.modificationDate]
                             as? Date)
             }
-        // 多个档案万一共用同一头像键，包内只放一份，
-        // 避免重复索引/重复 ZIP 条目让自家备份无法恢复。
+        // 多个档案万一共用同一头像键，包内只放一份。
         var seenAvatarKeys = Set<String>()
         let avatarFiles = avatarFileCandidates.filter {
             seenAvatarKeys.insert($0.key).inserted
@@ -104,11 +89,7 @@ extension LibraryStore {
                 KinoBackupManifest.CoverInfo(
                     key: $0.key, fileName: "\($0.key).jpg",
                     size: $0.size, modifiedAt: $0.modifiedAt)
-            },
-            sortPreferences: LibrarySortPreferenceStore.snapshot(),
-            lastScanRootName: lastScanRootName,
-            lastScanDate: lastScanDate,
-            exactStateVersion: 1)
+            })
 
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -147,15 +128,14 @@ extension LibraryStore {
         let sizeText = ByteCountFormatter.string(
             fromByteCount: size?.int64Value ?? 0, countStyle: .file)
         backupStatusText = "备份包已生成：\(entries.count) 部影片、"
-            + "\(covers.count) 张封面，\(sizeText)。"
+            + "\(covers.count) 张封面、"
+            + "\(avatarFiles.count) 张自定义头像，\(sizeText)。"
             + "请在分享面板选「存储到文件」存到手机本地，"
-            + "或发给另一台设备。导入备份会把片库恢复成"
-            + "备份时样子，备份里没有的本地记录会被移除，"
-            + "115 源文件不受影响。"
+            + "或发给另一台设备导入。"
         return destination
     }
 
-    /// 导出前图片头校验（含旧版 XOR 包装封面）。
+    /// 导出前自定义头像文件头校验（含旧版 XOR 包装）。
     private nonisolated static func hasValidImageHeader(
         at url: URL
     ) -> Bool {
@@ -168,39 +148,25 @@ extension LibraryStore {
             || CoverCache.decodeImagePayload(head) != nil
     }
 
-    // MARK: - 导入备份（整库精确恢复）
+    // MARK: - 导入备份
 
-    /// 导入 .kinobackup 并整库精确恢复，返回结果说明。
-    ///
-    /// 先在后台完整校验：包目录、manifest、magic/
-    /// 版本、全部封面与自定义头像引用是否存在、大小
-    /// 与 CRC、图片头。全部通过并解到暂存目录后，
-    /// 才在主线程整体替换图片目录、片库缓存与排序。
-    /// 校验或替换任一步失败都中止/回滚，当前片库
-    /// 保持导入前样子，不做部分合并。
-    ///
-    /// 旧备份缺失的新字段（演员档案/自定义头像/排序/
-    /// 上次扫描）按空/默认恢复：备份时还没有这些
-    /// 状态，恢复后就是空，不保留本地现有值。
-    /// 纯 JSON 清单只在不引用任何图片时才可恢复；
-    /// 引用了封面/头像却没有图片文件视为不完整包，
-    /// 中止导入且不改动当前片库。
+    /// 导入 .kinobackup 备份包，返回结果说明。
+    /// 合并规则：已有条目按 pickcode/fid/番号匹配补全
+    /// 封面与信息，不重复建条目；新条目直接加入（之后
+    /// 重新导入主文件会按 pickcode 对上，不会重复）；
+    /// 本地手动主演不被覆盖；封面本地缺失或备份较新才写入。
+    /// 演员档案：备份里有的覆盖同名本地档案（分类 +
+    /// 自定义头像），备份里没有的本地档案保留；旧备份
+    /// 无档案字段时不触碰本地档案。档案引用的头像文件
+    /// 缺失/损坏时整条档案跳过，本地原档案保留。
     func importBackupPackage(from url: URL,
                              mode: BackupImportMode) async throws -> String {
-        switch mode {
-        case .exactRestore:
-            break
-        }
-        guard !isBackupWorking, !isScanning, !isScraping,
-              !isBatchFrameCoverRunning,
-              !isRefreshingActressInfo, !isPlayerPresented
-        else {
+        guard !isBackupWorking, !isScanning, !isScraping else {
             throw KinoBackupError.message(
-                "正在播放/导入/刮削/处理备份，"
-                + "请等当前任务完成再试")
+                "正在导入/刮削/处理备份，请等当前任务完成再试")
         }
         isBackupWorking = true
-        backupStatusText = "正在校验备份包…"
+        backupStatusText = "正在导入备份…"
         defer { isBackupWorking = false }
 
         let scoped = url.startAccessingSecurityScopedResource()
@@ -208,262 +174,495 @@ extension LibraryStore {
             if scoped { url.stopAccessingSecurityScopedResource() }
         }
 
-        // 暂存目录放在持久目录内，与正式封面目录同卷，
-        // 提交时整体 rename 替换，不逐文件拷贝。
-        let staging = Self.persistentDirectory
+        // 解包到临时暂存目录（后台流式），校验 magic 后
+        // 再回主线程合并，避免坏包污染媒体库。
+        let staging = FileManager.default.temporaryDirectory
             .appendingPathComponent(
-                ".backup-import-staging-\(UUID().uuidString)",
+                "kino-backup-import-\(UUID().uuidString)",
                 isDirectory: true)
         defer { try? FileManager.default.removeItem(at: staging) }
-        let stagedCovers = staging.appendingPathComponent(
-            "Covers", isDirectory: true)
-        let stagedCustomAvatars = staging.appendingPathComponent(
-            "CustomAvatars", isDirectory: true)
+        let stagingAvatars = staging.appendingPathComponent(
+            "Avatars", isDirectory: true)
 
-        let manifest: KinoBackupManifest
-        do {
-            manifest = try await Task.detached(
-                priority: .userInitiated
-            ) {
-                try Self.stageValidatedBackup(
-                    from: url,
-                    stagedCovers: stagedCovers,
-                    stagedCustomAvatars: stagedCustomAvatars)
-            }.value
-        } catch let error as KinoBackupError {
-            // 校验阶段还没动当前片库，文案说清。
+        let manifest: KinoBackupManifest = try await Task.detached(
+            priority: .userInitiated
+        ) {
+            let reader: ZipStoredReader
+            do {
+                reader = try ZipStoredReader(url: url)
+            } catch {
+                // 兜底：纯 JSON 清单（无封面）也认，方便排查。
+                if let data = try? Data(contentsOf: url),
+                   let decoded = try? JSONDecoder().decode(
+                       KinoBackupManifest.self, from: data) {
+                    return decoded
+                }
+                throw error
+            }
+            guard let manifestEntry = reader.entry(
+                    named: "manifest.json") else {
+                throw KinoBackupError.message(
+                    "这不是 Noir 备份包（缺 manifest.json）")
+            }
+            let manifestData = try reader.data(for: manifestEntry)
+            let decoded = try JSONDecoder().decode(
+                KinoBackupManifest.self, from: manifestData)
+            guard decoded.magic == KinoBackupManifest.magicValue else {
+                throw KinoBackupError.message(
+                    "这不是 Noir 备份包（标识不匹配）")
+            }
+            guard decoded.formatVersion
+                    <= KinoBackupManifest.currentFormatVersion else {
+                throw KinoBackupError.message(
+                    "备份包版本太新，请先升级 Noir 再导入")
+            }
+            try FileManager.default.createDirectory(
+                at: staging, withIntermediateDirectories: true)
+            for cover in decoded.covers {
+                guard let entry = reader.entry(
+                        named: "Covers/\(cover.fileName)") else {
+                    continue
+                }
+                // 文件名只取最后一段，防包内路径穿越。
+                let safeName = (cover.fileName as NSString)
+                    .lastPathComponent
+                try reader.extract(
+                    entry, to: staging.appendingPathComponent(safeName))
+            }
+            // 自定义头像解到暂存子目录；缺失的跳过，
+            // 后面应用档案时该条档案整条跳过、不动本地。
+            let avatarInfos = decoded.customAvatars ?? []
+            if !avatarInfos.isEmpty {
+                try FileManager.default.createDirectory(
+                    at: stagingAvatars,
+                    withIntermediateDirectories: true)
+                for avatar in avatarInfos {
+                    guard let entry = reader.entry(
+                            named: "Avatars/\(avatar.fileName)")
+                    else { continue }
+                    let safeName = (avatar.fileName as NSString)
+                        .lastPathComponent
+                    try reader.extract(
+                        entry,
+                        to: stagingAvatars
+                            .appendingPathComponent(safeName))
+                }
+            }
+            return decoded
+        }.value
+
+        guard manifest.magic == KinoBackupManifest.magicValue else {
             throw KinoBackupError.message(
-                error.localizedDescription
-                + "（未导入，当前片库未改动）")
-        } catch {
-            throw KinoBackupError.message(
-                "备份包校验失败：\(error.localizedDescription)"
-                + "（未导入，当前片库未改动）")
+                "这不是 Noir 备份包（标识不匹配）")
         }
 
-        backupStatusText = "备份包校验通过，正在恢复成备份时样子…"
+        let summary = mergeBackupManifest(manifest)
 
-        // 以备份为准构造完整片库状态：缺失字段按空/默认，
-        // 不掺入任何本地现有记录。
-        let profiles = manifest.actressProfiles ?? []
-        let restoredCache = LibraryCache(
-            entries: manifest.entries,
-            unrecognizedFiles: manifest.unrecognizedFiles,
-            lastScanRootName: manifest.lastScanRootName,
-            lastScanDate: manifest.lastScanDate,
-            playbackProgress: manifest.playbackProgress,
-            importedFolders: manifest.importedFolders,
-            uncategorizedFolders: manifest.uncategorizedFolders,
-            unmatchedSubtitles: manifest.unmatchedSubtitles,
-            actressProfiles: Dictionary(
-                profiles.map { ($0.name, $0) },
-                uniquingKeysWith: { _, last in last }))
-        let cleanupWarning = try commitExactBackupRestore(
-            cache: restoredCache,
-            sortPreferences: manifest.sortPreferences ?? [:],
-            stagedCovers: stagedCovers,
-            stagedCustomAvatars: stagedCustomAvatars)
+        // 封面落盘：本地缺失才写；已有且备份较新才覆盖，
+        // 不拿旧封面盖掉本地新封面。
+        var restoredCovers = 0
+        for cover in manifest.covers {
+            let safeName = (cover.fileName as NSString).lastPathComponent
+            let staged = staging.appendingPathComponent(safeName)
+            guard FileManager.default.fileExists(
+                atPath: staged.path) else { continue }
+            if let localDate = CoverCache.shared.coverModifiedAt(
+                    for: cover.key),
+               let backupDate = cover.modifiedAt,
+               backupDate <= localDate {
+                continue
+            }
+            if CoverCache.shared.restoreCoverFile(
+                from: staged, code: cover.key) {
+                restoredCovers += 1
+            }
+        }
+        // 演员档案同步：备份里有的覆盖同名本地档案，
+        // 没有的本地档案保留；头像文件缺失/损坏的档案
+        // 整条跳过，本地原档案不动，不影响片库合并。
+        let profileSummary = applyBackupProfiles(
+            manifest, stagingAvatars: stagingAvatars)
+        if restoredCovers > 0 || profileSummary.restoredAvatars > 0 {
+            bumpCoverRevision()
+            CoverImageLoader.clearMemoryCache()
+        }
+        saveCache()
 
-        var result = "恢复完成：已恢复成备份时样子，"
-            + "媒体库共 \(entries.count) 部，"
-            + "封面 \(manifest.covers.count) 张，"
-            + "自定义头像 \((manifest.customAvatars ?? []).count) 张。"
-            + "备份里没有的本地记录已移除，115 源文件不受影响。"
-        if let cleanupWarning {
-            result += cleanupWarning
+        var result = "导入完成："
+            + "新增 \(summary.added) 部，合并补全 \(summary.merged) 部，"
+            + "写入封面 \(restoredCovers) 张，"
+            + "媒体库共 \(entries.count) 部。"
+        if profileSummary.applied > 0 {
+            result += "同步演员分类 \(profileSummary.applied) 位、"
+                + "自定义头像 \(profileSummary.restoredAvatars) 张。"
+        }
+        if profileSummary.skipped > 0 {
+            result += "\(profileSummary.skipped) 位演员的头像文件"
+                + "缺失或损坏，已跳过，本地原分类与头像保留。"
         }
         backupStatusText = result
         progressText = result
         return result
     }
 
-    // MARK: - 备份包校验与暂存（后台）
-
-    /// 校验整包并把引用图片解到暂存目录，返回 manifest。
-    /// 本函数只写暂存目录，不碰当前片库/封面/排序；
-    /// 任一引用缺失、大小/CRC 不符、图片头异常都抛错。
-    private nonisolated static func stageValidatedBackup(
-        from url: URL,
-        stagedCovers: URL,
-        stagedCustomAvatars: URL
-    ) throws -> KinoBackupManifest {
-        let fm = FileManager.default
-        try fm.createDirectory(
-            at: stagedCovers, withIntermediateDirectories: true)
-        try fm.createDirectory(
-            at: stagedCustomAvatars,
-            withIntermediateDirectories: true)
-
-        let reader: ZipStoredReader
-        do {
-            reader = try ZipStoredReader(url: url)
-        } catch {
-            // 兜底：纯 JSON 清单。只认完整 manifest；
-            // 引用了图片却没有图片文件的不完整包中止，
-            // 绝不拿它清空当前封面/头像。
-            guard let data = try? Data(contentsOf: url),
-                  let decoded = try? JSONDecoder().decode(
-                      KinoBackupManifest.self, from: data)
-            else {
-                throw error
+    /// 应用备份里的演员档案：同名覆盖分类与自定义
+    /// 头像；备份里没有的本地档案保留；旧备份无档案
+    /// 字段（nil）直接返回零计数、不触碰本地档案。
+    /// 档案引用的头像不在索引内、暂存文件缺失或不是
+    /// 有效图片时整条跳过，本地原档案保留。
+    private func applyBackupProfiles(
+        _ manifest: KinoBackupManifest,
+        stagingAvatars: URL
+    ) -> (applied: Int, restoredAvatars: Int, skipped: Int) {
+        guard let backupProfiles = manifest.actressProfiles
+        else { return (0, 0, 0) }
+        var avatarInfoByKey: [String: KinoBackupManifest.CoverInfo]
+            = [:]
+        for info in manifest.customAvatars ?? []
+        where avatarInfoByKey[info.key] == nil {
+            avatarInfoByKey[info.key] = info
+        }
+        var applied = 0
+        var restoredAvatars = 0
+        var skipped = 0
+        var replacedOldKeys = Set<String>()
+        for profile in backupProfiles {
+            // 档案按演员名精确键控，不裁剪名字，
+            // 避免与本地同名档案对不上而多出一份。
+            let name = profile.name
+            guard !name.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty else {
+                skipped += 1
+                continue
             }
-            try validateManifest(decoded)
-            let referencedImages = decoded.covers.count
-                + (decoded.customAvatars ?? []).count
-            guard referencedImages == 0 else {
-                throw KinoBackupError.message(
-                    "这份备份只有清单、缺少封面/头像图片文件，"
-                    + "为避免清空当前片库已中止导入，"
-                    + "请用完整的 .kinobackup 备份包恢复")
+            let appliedProfile = profile
+            if let key = profile.customAvatarKey {
+                guard let info = avatarInfoByKey[key] else {
+                    skipped += 1
+                    continue
+                }
+                let safeName = (info.fileName as NSString)
+                    .lastPathComponent
+                let staged = stagingAvatars
+                    .appendingPathComponent(safeName)
+                guard CoverCache.shared.restoreCustomAvatarFile(
+                        from: staged, key: key) else {
+                    skipped += 1
+                    continue
+                }
+                restoredAvatars += 1
             }
-            return decoded
-        }
-
-        // 包内同名条目视为损坏，避免校验 A、解出 B。
-        var entryNames = Set<String>()
-        for entry in reader.entries {
-            guard entryNames.insert(entry.name).inserted else {
-                throw KinoBackupError.message(
-                    "备份包已损坏（包内有重复文件：\(entry.name)）")
+            if let oldKey = actressProfiles[name]?.customAvatarKey,
+               oldKey != appliedProfile.customAvatarKey {
+                replacedOldKeys.insert(oldKey)
             }
+            actressProfiles[name] = appliedProfile
+            applied += 1
         }
-        guard let manifestEntry = reader.entry(
-                named: "manifest.json") else {
-            throw KinoBackupError.message(
-                "这不是 Noir 备份包（缺 manifest.json）")
+        // 清掉被覆盖后已无人引用的旧头像文件；
+        // 仍被保留的本地档案引用的不删。
+        let referencedKeys = Set(actressProfiles.values
+            .compactMap { $0.customAvatarKey })
+        for key in replacedOldKeys
+        where !referencedKeys.contains(key) {
+            CoverCache.shared.removeCustomAvatar(key: key)
         }
-        let manifestData = try reader.data(for: manifestEntry)
-        let manifest = try JSONDecoder().decode(
-            KinoBackupManifest.self, from: manifestData)
-        try validateManifest(manifest)
-
-        for cover in manifest.covers {
-            try extractValidatedImage(
-                reader: reader,
-                entryName: "Covers/\(cover.fileName)",
-                info: cover,
-                destination: stagedCovers.appendingPathComponent(
-                    cover.fileName),
-                kind: "封面")
-        }
-        for avatar in manifest.customAvatars ?? [] {
-            try extractValidatedImage(
-                reader: reader,
-                entryName: "Avatars/\(avatar.fileName)",
-                info: avatar,
-                destination: stagedCustomAvatars
-                    .appendingPathComponent(avatar.fileName),
-                kind: "自定义头像")
-        }
-        return manifest
+        return (applied, restoredAvatars, skipped)
     }
 
-    /// manifest 语义校验：标识/版本、图片索引唯一且
-    /// 文件名与键一致、档案引用的头像在索引内、排序值
-    /// 合法。旧包缺失字段不在这里拒绝，恢复时按空处理。
-    private nonisolated static func validateManifest(
+    /// 合并清单到当前媒体库，返回新增/合并计数。
+    private func mergeBackupManifest(
         _ manifest: KinoBackupManifest
-    ) throws {
-        guard manifest.magic == KinoBackupManifest.magicValue else {
-            throw KinoBackupError.message(
-                "这不是 Noir 备份包（标识不匹配）")
+    ) -> (added: Int, merged: Int) {
+        // 本地归类文件夹映射：同 id 优先，其次同名；
+        // 新文件夹保留原 id（被占则换新 id 并记录映射）。
+        var folderIDMap: [String: String] = [:]
+        for folder in manifest.uncategorizedFolders {
+            if uncategorizedFolders.contains(where: { $0.id == folder.id }) {
+                folderIDMap[folder.id] = folder.id
+            } else if let sameName = uncategorizedFolders.first(
+                        where: { $0.name == folder.name }) {
+                folderIDMap[folder.id] = sameName.id
+            } else {
+                var copy = folder
+                copy.parentID = folder.parentID.flatMap {
+                    folderIDMap[$0] ?? $0
+                }
+                uncategorizedFolders.append(copy)
+                folderIDMap[folder.id] = copy.id
+            }
         }
-        guard manifest.formatVersion >= 1,
-              manifest.formatVersion
-                <= KinoBackupManifest.currentFormatVersion else {
-            throw KinoBackupError.message(
-                "备份包版本太新，请先升级 Noir 再导入")
+        // 父级后补映射（子文件夹先于父级出现时）。
+        for index in uncategorizedFolders.indices {
+            if let parent = uncategorizedFolders[index].parentID,
+               let mapped = folderIDMap[parent],
+               mapped != parent {
+                uncategorizedFolders[index].parentID = mapped
+            }
         }
-        if let exactVersion = manifest.exactStateVersion,
-           exactVersion != 1 {
-            throw KinoBackupError.message(
-                "备份包版本太新，请先升级 Noir 再导入")
-        }
-        try validateImageIndex(manifest.covers, kind: "封面")
-        let avatars = manifest.customAvatars ?? []
-        try validateImageIndex(avatars, kind: "自定义头像")
 
-        var profileNames = Set<String>()
-        let avatarKeys = Set(avatars.map { $0.key })
-        for profile in manifest.actressProfiles ?? [] {
-            guard profileNames.insert(profile.name).inserted else {
-                throw KinoBackupError.message(
-                    "备份包已损坏（演员档案重复：\(profile.name)）")
-            }
-            if let key = profile.customAvatarKey,
-               !avatarKeys.contains(key) {
-                throw KinoBackupError.message(
-                    "备份包里的自定义头像文件缺失"
-                    + "（\(profile.name)），已中止导入")
-            }
-        }
-        for (pageKey, raw) in manifest.sortPreferences ?? [:] {
-            guard !pageKey.isEmpty,
-                  LibrarySortPreferenceStore.validRawValues
-                    .contains(raw) else {
-                throw KinoBackupError.message(
-                    "备份包已损坏（排序偏好异常），已中止导入")
+        // 已有条目索引：文件键 + 番号键。
+        var indexByFileKey: [String: Int] = [:]
+        var indexByCodeKey: [String: Int] = [:]
+        func rebuildIndex() {
+            indexByFileKey = [:]
+            indexByCodeKey = [:]
+            for (index, entry) in entries.enumerated() {
+                indexByCodeKey[
+                    CodeExtractor.normalizeKey(entry.code)] = index
+                for file in entry.files {
+                    indexByFileKey[file.dedupeKey] = index
+                    if !file.pickcode.isEmpty {
+                        indexByFileKey["pc:\(file.pickcode)"] = index
+                    }
+                    if !file.fid.isEmpty {
+                        indexByFileKey["fid:\(file.fid)"] = index
+                    }
+                }
             }
         }
+        rebuildIndex()
+
+        var added = 0
+        var merged = 0
+        for backupEntry in manifest.entries {
+            var matchIndex: Int?
+            for file in backupEntry.files {
+                if let found = indexByFileKey[file.dedupeKey] {
+                    matchIndex = found
+                    break
+                }
+            }
+            if matchIndex == nil {
+                matchIndex = indexByCodeKey[
+                    CodeExtractor.normalizeKey(backupEntry.code)]
+            }
+
+            guard let index = matchIndex else {
+                var copy = backupEntry
+                copy.uncategorizedFolderID =
+                    backupEntry.uncategorizedFolderID.flatMap {
+                        folderIDMap[$0]
+                    }
+                entries.append(copy)
+                added += 1
+                rebuildIndex()
+                continue
+            }
+
+            merged += 1
+            // 文件合并去重，字幕挂载合并。
+            var fileIndexByKey: [String: Int] = [:]
+            for (fileIndex, file) in entries[index].files.enumerated() {
+                fileIndexByKey[file.dedupeKey] = fileIndex
+            }
+            for file in backupEntry.files {
+                if let fileIndex = fileIndexByKey[file.dedupeKey] {
+                    var local = entries[index].files[fileIndex]
+                    var subtitleKeys = Set(
+                        (local.subtitles ?? []).map { $0.dedupeKey })
+                    var subtitles = local.subtitles ?? []
+                    for subtitle in file.subtitles ?? []
+                    where subtitleKeys.insert(
+                        subtitle.dedupeKey).inserted {
+                        subtitles.append(subtitle)
+                    }
+                    local.subtitles = subtitles.isEmpty
+                        ? local.subtitles : subtitles
+                    if (local.thumbURL ?? "").isEmpty {
+                        local.thumbURL = file.thumbURL
+                    }
+                    if local.parentCID == nil {
+                        local.parentCID = file.parentCID
+                    }
+                    entries[index].files[fileIndex] = local
+                } else {
+                    entries[index].files.append(file)
+                }
+            }
+            // 元数据合并（手动主演最后统一压回第一位）。
+            entries[index].metadata = Self.mergedMetadata(
+                local: entries[index].metadata,
+                backup: backupEntry.metadata)
+            if let metadata = entries[index].metadata,
+               !metadata.isFilenameFallback {
+                entries[index].state = .success
+            }
+            // 手动主演：本地有则保留（导入不覆盖），
+            // 本地没有才采用备份的。
+            if entries[index].manualLeadActress == nil,
+               let backupLead = backupEntry.manualLeadActress {
+                entries[index].manualLeadActress = backupLead
+                entries[index].manualLeadActressUpdatedAt =
+                    backupEntry.manualLeadActressUpdatedAt
+                entries[index].leadActressConfirmed =
+                    backupEntry.leadActressConfirmed
+            }
+            if entries[index].leadActressConfirmed == nil {
+                entries[index].leadActressConfirmed =
+                    backupEntry.leadActressConfirmed
+            }
+            if let manual = entries[index].manualLeadActress,
+               var metadata = entries[index].metadata {
+                var actresses = metadata.actresses.filter {
+                    $0.trimmingCharacters(
+                        in: .whitespacesAndNewlines) != manual
+                }
+                actresses.insert(manual, at: 0)
+                metadata.actresses = actresses
+                entries[index].metadata = metadata
+            }
+            // 手动演员归类：本地有则保留，本地
+            // 没有才采用备份的；采用后移出未归类文件夹，
+            // 与归类真同步一致。导出走整条目 Codable，
+            // 新字段自动进备份包，旧包无此字段兼容解码。
+            if entries[index].manualCategoryActress == nil,
+               let category = backupEntry.manualCategoryActress {
+                entries[index].manualCategoryActress = category
+                entries[index].manualCategoryUpdatedAt =
+                    backupEntry.manualCategoryUpdatedAt
+                entries[index].uncategorizedFolderID = nil
+            }
+            if entries[index].uncategorizedFolderID == nil,
+               let folderID = backupEntry.uncategorizedFolderID {
+                entries[index].uncategorizedFolderID =
+                    folderIDMap[folderID]
+            }
+            if entries[index].preferredPan115CoverFileID == nil {
+                entries[index].preferredPan115CoverFileID =
+                    backupEntry.preferredPan115CoverFileID
+            }
+            if entries[index].frameCoverFileID == nil {
+                entries[index].frameCoverFileID =
+                    backupEntry.frameCoverFileID
+            }
+            if entries[index].hasEmbeddedSubtitles == nil {
+                entries[index].hasEmbeddedSubtitles =
+                    backupEntry.hasEmbeddedSubtitles
+            }
+            if entries[index].isManuallyMatched == nil {
+                entries[index].isManuallyMatched =
+                    backupEntry.isManuallyMatched
+            }
+        }
+        entries.sort { $0.code < $1.code }
+
+        // 未识别文件/未匹配字幕合并去重；
+        // 已进入条目的文件从未识别列表移出。
+        let entryFileKeys = Set(entries.flatMap {
+            $0.files.map { $0.dedupeKey }
+        })
+        var unrecognizedKeys = Set(
+            unrecognizedFiles.map { $0.dedupeKey })
+        for file in manifest.unrecognizedFiles
+        where !entryFileKeys.contains(file.dedupeKey)
+            && unrecognizedKeys.insert(file.dedupeKey).inserted {
+            unrecognizedFiles.append(file)
+        }
+        unrecognizedFiles.removeAll {
+            entryFileKeys.contains($0.dedupeKey)
+        }
+        let attachedSubtitleKeys = Set(entries.flatMap {
+            $0.files.flatMap {
+                ($0.subtitles ?? []).map { $0.dedupeKey }
+            }
+        })
+        var unmatchedKeys = Set(unmatchedSubtitles.map { $0.dedupeKey })
+        for subtitle in manifest.unmatchedSubtitles
+        where !attachedSubtitleKeys.contains(subtitle.dedupeKey)
+            && unmatchedKeys.insert(subtitle.dedupeKey).inserted {
+            unmatchedSubtitles.append(subtitle)
+        }
+        unmatchedSubtitles.removeAll {
+            attachedSubtitleKeys.contains($0.dedupeKey)
+        }
+
+        // 已导入文件夹记录合并（同 cid 取较新时间）。
+        for record in manifest.importedFolders {
+            if let index = importedFolders.firstIndex(
+                    where: { $0.cid == record.cid }) {
+                if record.importedAt > importedFolders[index].importedAt {
+                    importedFolders[index] = record
+                }
+            } else {
+                importedFolders.append(record)
+            }
+        }
+        // 播放进度合并（同番号取较新）。
+        for (code, progress) in manifest.playbackProgress {
+            if let local = playbackProgressByCode[code],
+               local.updatedAt >= progress.updatedAt {
+                continue
+            }
+            playbackProgressByCode[code] = progress
+        }
+        return (added, merged)
     }
 
-    private nonisolated static func validateImageIndex(
-        _ infos: [KinoBackupManifest.CoverInfo],
-        kind: String
-    ) throws {
-        var keys = Set<String>()
-        for info in infos {
-            guard !info.key.isEmpty,
-                  info.key != ".", info.key != "..",
-                  !info.key.contains("/"),
-                  !info.key.contains("\\"),
-                  !info.key.contains("\0"),
-                  info.fileName == "\(info.key).jpg",
-                  info.size >= 0,
-                  keys.insert(info.key).inserted else {
-                throw KinoBackupError.message(
-                    "备份包已损坏（\(kind)索引异常：\(info.key)）")
+    /// 元数据合并：本地缺失/文件名兜底时采用备份真实信息；
+    /// 两边都有真实信息时以较新刮削结果更新标题/类型/封面
+    /// 等字段，空字段不覆盖；女优名单本地为空或备份较新
+    /// 才换（手动主演由调用方压回第一位，不受影响）。
+    private static func mergedMetadata(
+        local: MovieMetadata?,
+        backup: MovieMetadata?) -> MovieMetadata? {
+        guard let backup else { return local }
+        guard let local else { return backup }
+        if local.isFilenameFallback, !backup.isFilenameFallback {
+            return backup
+        }
+        if backup.isFilenameFallback {
+            return local
+        }
+        var result = local
+        let backupNewer = backup.scrapedAt > local.scrapedAt
+        if backupNewer {
+            if !backup.title.isEmpty { result.title = backup.title }
+            if let cover = backup.coverURL, !cover.isEmpty {
+                result.coverURL = cover
             }
+            if let thumb = backup.thumbURL, !thumb.isEmpty {
+                result.thumbURL = thumb
+            }
+            if !backup.tags.isEmpty { result.tags = backup.tags }
+            if !backup.actresses.isEmpty {
+                result.actresses = backup.actresses
+            }
+            result.releaseDate = backup.releaseDate ?? result.releaseDate
+            result.duration = backup.duration ?? result.duration
+            result.maker = backup.maker ?? result.maker
+            result.series = backup.series ?? result.series
+            result.rating = backup.rating ?? result.rating
+            result.detailURL = backup.detailURL ?? result.detailURL
+            result.source = backup.source ?? result.source
+            result.coverReferer =
+                backup.coverReferer ?? result.coverReferer
+            result.leadActressAvatarURL =
+                backup.leadActressAvatarURL
+                ?? result.leadActressAvatarURL
+            result.scrapedAt = backup.scrapedAt
+        } else {
+            // 本地较新：只补本地缺的字段。
+            if (result.coverURL ?? "").isEmpty {
+                result.coverURL = backup.coverURL
+            }
+            if (result.thumbURL ?? "").isEmpty {
+                result.thumbURL = backup.thumbURL
+            }
+            if result.tags.isEmpty { result.tags = backup.tags }
+            if result.actresses.isEmpty {
+                result.actresses = backup.actresses
+            }
+            result.releaseDate = result.releaseDate ?? backup.releaseDate
+            result.duration = result.duration ?? backup.duration
+            result.maker = result.maker ?? backup.maker
+            result.series = result.series ?? backup.series
+            result.rating = result.rating ?? backup.rating
+            result.detailURL = result.detailURL ?? backup.detailURL
+            result.leadActressAvatarURL =
+                result.leadActressAvatarURL
+                ?? backup.leadActressAvatarURL
         }
-    }
-
-    /// 解出一张引用图片并校验：包内必须存在、大小与
-    /// 索引一致、CRC 由 reader 校验、文件头是图片
-    /// （含旧版 XOR 包装封面，显示层会自愈解包）。
-    private nonisolated static func extractValidatedImage(
-        reader: ZipStoredReader,
-        entryName: String,
-        info: KinoBackupManifest.CoverInfo,
-        destination: URL,
-        kind: String
-    ) throws {
-        guard let entry = reader.entry(named: entryName) else {
-            throw KinoBackupError.message(
-                "备份包里的\(kind)文件缺失（\(info.fileName)），"
-                + "已中止导入")
-        }
-        guard Int64(entry.size) == info.size else {
-            throw KinoBackupError.message(
-                "备份包已损坏（\(kind)大小不符：\(info.fileName)）")
-        }
-        try reader.extract(entry, to: destination)
-        let attrs = try FileManager.default.attributesOfItem(
-            atPath: destination.path)
-        let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
-        guard size == info.size else {
-            throw KinoBackupError.message(
-                "备份包已损坏（\(kind)解出大小不符："
-                + "\(info.fileName)）")
-        }
-        let handle = try FileHandle(forReadingFrom: destination)
-        defer { try? handle.close() }
-        let head = try handle.read(upToCount: 16) ?? Data()
-        guard CoverCache.isImageData(head)
-                || CoverCache.decodeImagePayload(head) != nil
-        else {
-            throw KinoBackupError.message(
-                "备份包里的\(kind)文件已损坏"
-                + "（\(info.fileName)），已中止导入")
-        }
+        return result
     }
 }

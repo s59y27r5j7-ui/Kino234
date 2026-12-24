@@ -580,47 +580,9 @@ struct ClassificationCompletion: Equatable {
     var message: String
 }
 
-/// 每页排序偏好的 UserDefaults 存储。键形如
+/// 每页排序偏好的 UserDefaults 键前缀（键形如
 /// `sortOrder.recognized`，值是 LibrarySortOrder 的
-/// rawValue。备份导出/整库恢复共用这里的快照与替换，
-/// 避免各处硬编码前缀导致恢复时漏清旧排序。
+/// rawValue）。各页各记各的，不进备份、不被备份导入改动。
 enum LibrarySortPreferenceStore {
     static let defaultsPrefix = "sortOrder."
-    static let validRawValues: Set<String> = [
-        "recentlyAdded", "releaseDate", "rating", "code"
-    ]
-
-    /// 当前全部每页排序（页键 -> rawValue）。
-    /// 只收合法值；非法旧值不进备份，恢复后该页
-    /// 回到默认添加时间。
-    static func snapshot() -> [String: String] {
-        var result: [String: String] = [:]
-        for (key, value) in UserDefaults.standard
-            .dictionaryRepresentation() {
-            guard key.hasPrefix(defaultsPrefix),
-                  let raw = value as? String,
-                  validRawValues.contains(raw) else { continue }
-            let pageKey = String(key.dropFirst(defaultsPrefix.count))
-            if !pageKey.isEmpty {
-                result[pageKey] = raw
-            }
-        }
-        return result
-    }
-
-    /// 整库恢复时以备份为准替换全部排序偏好：
-    /// 先删光现有 sortOrder.*，再写入备份里的。
-    /// 备份没有的页面恢复后用默认添加时间。
-    /// 只动排序键，不碰账号、隐私开关等其他 defaults。
-    static func replace(with preferences: [String: String]) {
-        let defaults = UserDefaults.standard
-        for key in defaults.dictionaryRepresentation().keys
-        where key.hasPrefix(defaultsPrefix) {
-            defaults.removeObject(forKey: key)
-        }
-        for (pageKey, raw) in preferences
-        where !pageKey.isEmpty && validRawValues.contains(raw) {
-            defaults.set(raw, forKey: defaultsPrefix + pageKey)
-        }
-    }
 }

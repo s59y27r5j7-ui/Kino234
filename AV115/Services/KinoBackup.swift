@@ -4,16 +4,16 @@ import Foundation
 ///
 /// 本质是「只存储、不压缩」的 ZIP 包：
 /// - `manifest.json`：全部条目/未识别文件/本地归类/已导入
-///   记录/未匹配字幕/播放进度/演员档案/每页排序 +
+///   记录/未匹配字幕/播放进度/演员档案 +
 ///   封面与自定义头像索引；
 /// - `Covers/<缓存键>.jpg`：封面缓存目录里的全部图片
 ///   （刮削封面、竖版海报、115 封面、截帧封面、女优头像）；
 /// - `Avatars/<头像键>.jpg`：自定义演员头像。
 ///
-/// 导入是整库精确恢复（不是合并）：校验整包后，本地
-/// 片库状态与图片目录整体换成备份的样子，备份里没有
-/// 的本地记录/封面/自定义头像会被移除。账号凭据、
-/// 登录状态与隐私/App 上锁开关不在备份内，恢复不动。
+/// 导入沿用 2.3.9 合并逻辑：条目/封面/归类/文件夹/
+/// 字幕/进度合并补全，不删本地已有记录；备份里有的
+/// 演员档案（女优/女演员分类 + 自定义头像）覆盖同名
+/// 本地档案，备份里没有的本地档案保留。
 ///
 /// 为什么不用 JSON+base64：用户封面可达近 1GB，base64
 /// 全量进内存会爆。ZIP 存储格式可流式逐文件拷贝，
@@ -37,28 +37,13 @@ struct KinoBackupManifest: Codable {
     var playbackProgress: [String: PlaybackProgress]
     var covers: [CoverInfo]
     /// 演员档案（分类 + 自定义头像键）。2.4.0 起导出
-    /// 恒带此字段（可为空数组）。整库精确恢复时以
-    /// 备份为准；旧备份无此字段（nil）按空档案恢复
-    /// （备份时还没有这个状态），不保留本地档案。
-    /// Optional 只为兼容旧包解码。
+    /// 带此字段（可为空数组）；导入时覆盖同名本地
+    /// 档案，备份里没有的本地档案保留。旧备份无此
+    /// 字段（nil）时不触碰本地档案。Optional 兼容旧包。
     var actressProfiles: [ActressProfile]? = nil
     /// 自定义头像图片索引（包内 Avatars/ 下）。
-    /// 旧备份无此字段按无自定义头像恢复。
+    /// 旧备份无此字段即无自定义头像可同步。
     var customAvatars: [CoverInfo]? = nil
-    /// 每页排序偏好（页键 -> LibrarySortOrder rawValue）。
-    /// 2.4.0 起导出恒带（可为空字典）；旧备份无此
-    /// 字段按无排序偏好恢复，全部页面回默认排序。
-    var sortPreferences: [String: String]? = nil
-    /// 上次扫描根目录名/时间（本地片库状态的一部分）。
-    /// 与 exactStateVersion 一起判断：新包即使为 nil
-    /// 也表示备份时就是空，恢复后清空；旧包无
-    /// exactStateVersion 时同样按空恢复。
-    var lastScanRootName: String? = nil
-    var lastScanDate: Date? = nil
-    /// 精确恢复状态版本。2.4.0 起导出为 1，表示
-    /// manifest 含完整片库状态字段（档案/排序/
-    /// 上次扫描）；旧包为 nil，缺失字段按空/默认恢复。
-    var exactStateVersion: Int? = nil
 
     struct CoverInfo: Codable {
         /// CoverCache 缓存键（番号 / 番号-thumb / 番号-115 /

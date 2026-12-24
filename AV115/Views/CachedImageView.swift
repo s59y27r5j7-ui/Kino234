@@ -80,17 +80,6 @@ enum CoverImageLoader {
         cache.removeAllObjects()
     }
 
-    /// 取消在途图片加载（整库恢复换封面目录时用）：
-    /// 避免恢复前开始下载的旧封面在目录替换后又写回
-    /// 新封面目录，破坏以备份为准。
-    static func cancelInFlightLoads() {
-        lock.lock()
-        let tasks = Array(inFlight.values)
-        inFlight = [:]
-        lock.unlock()
-        for task in tasks { task.cancel() }
-    }
-
     /// 加载并处理图片：内存命中直接返回；否则后台读本地缓存
     /// 文件（缺失才下载落盘），降采样解码，必要时裁右半正面，
     /// 结果写入内存缓存。cacheKey 为磁盘缓存键。
