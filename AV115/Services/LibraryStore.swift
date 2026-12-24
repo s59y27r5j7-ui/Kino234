@@ -1694,14 +1694,17 @@ final class LibraryStore: ObservableObject {
         // 115 生成封面多为小图，宽度 <1000px 拉满详情
         // 头图必糊（实测），改截高清视频帧作主封面；
         // ≥1000px 才用 115 封面。强制重下覆盖磁盘旧图。
-        guard let refreshed = entry(code: code)
+        guard let refreshed = self.entry(code: code)
         else { throw manualError("条目不存在，请重新扫描") }
-        let target = refreshed.files.first {
-            $0.id == refreshed.preferredPan115CoverFileID
-                && !($0.thumbURL ?? "").isEmpty
-        } ?? refreshed.files.first {
-            !($0.thumbURL ?? "").isEmpty
+        let preferredFileID = refreshed.preferredPan115CoverFileID
+        let preferredTarget: VideoFile? = refreshed.files.first { file in
+            file.id == preferredFileID
+                && !(file.thumbURL ?? "").isEmpty
         }
+        let fallbackTarget: VideoFile? = refreshed.files.first { file in
+            !(file.thumbURL ?? "").isEmpty
+        }
+        let target: VideoFile? = preferredTarget ?? fallbackTarget
         guard let target, let thumb = target.thumbURL else {
             saveCache()
             throw manualError("从 115 读到了封面，但没能匹配到该影片"
