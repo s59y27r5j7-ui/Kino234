@@ -1,40 +1,72 @@
-name: Publish Release
+name: Publish release from build artifact
+
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Release tag (e.g. v2.3.9)'
+      run_id:
+        description: 'Build IPA workflow run ID containing MediaPlayer-unsigned-ipa artifact'
         required: true
-        default: 'v2.3.9'
+        type: string
+      tag:
+        description: 'Release tag, e.g. v2.3.9'
+        required: true
+        type: string
+      title:
+        description: 'Release title, e.g. Noir 2.3.9'
+        required: true
+        type: string
+
 permissions:
   contents: write
+  actions: read
+
 jobs:
   publish:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Select Xcode
-        run: sudo xcode-select -s $(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer
-      - name: Generate icon
-        run: python3 scripts/generate_icon.py AV115/Assets.xcassets/AppIcon.appiconset/icon-1024.png
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Generate project
-        run: xcodegen generate
-      - name: Pod install
-        run: pod install
-      - name: Build (unsigned)
+      - name: Download IPA artifact from build run
+        uses: actions/download-artifact@v4
+        with:
+          name: MediaPlayer-unsigned-ipa
+          path: dist
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Rename IPA for release
+        shell: bash
         run: |
-          set -o pipefail
-          xcodebuild -workspace MediaPlayer.xcworkspace -scheme MediaPlayer -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log
-      - name: Package IPA
-        run: |
-          APP=$(find build -name '*.app' -path '*Release-iphoneos*' | head -1)
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          zip -r MediaPlayer-unsigned.ipa Payload
-      - name: Create release
+          set -euo pipefail
+          ls -la dist
+          cp dist/MediaPlayer-unsigned.ipa "dist/Noir-${{ inputs.tag }}-unsigned.ipa"
+          ls -lh dist/*.ipa
+
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          REPO: ${{ github.repository }}
+        shell: bash
         run: |
-          gh release create "${{ inputs.tag }}" MediaPlayer-unsigned.ipa --title "${{ inputs.tag }}" --notes "Unsigned IPA. Install via AltStore / SideStore / TrollStore." || gh release upload "${{ inputs.tag }}" MediaPlayer-unsigned.ipa --clobber
+          set -euo pipefail
+          ASSET="dist/Noir-${TAG}-unsigned.ipa"
+          NOTES=$(cat <<EOF
+          ## ${TITLE}
+
+          Unsigned IPA for sideloading with AltStore, SideStore, Sideloadly, or similar tools.
+
+          ### Highlights
+          - Fixed the bottom tab bar being obscured / not responding after dismissing the player in compact mode.
+          - Fixed the Now Playing bar overlapping the bottom tab bar after dismissing the player.
+          - Fixed the player dismiss animation freezing / leaving the player at an intermediate position after swipe-to-dismiss.
+          - Fixed the episode list not following the currently playing episode in landscape mode.
+
+          Built from the successful Build unsigned IPA workflow run.
+          EOF
+          )
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$ASSET" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
+          fi
