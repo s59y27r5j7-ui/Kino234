@@ -569,8 +569,8 @@ private struct ImportOptionsSheet: View {
                          { mode = .frameCover })
                     ],
                     note: mode == .scrape
-                        ? "识别番号刮封面信息；重复导入会按本次选择重新刮削，并拆分/合并旧条目。"
-                        : "逐个截高清帧作封面；重复导入会重新截帧，并拆分/合并旧条目，手动归类保留。")
+                        ? "新文件识别番号刮封面信息。重复导入只拆分/合并：已导入有封面跳过，没封面进未归类手动处理，不整批重刮。"
+                        : "新文件逐个截高清帧作封面。重复导入只拆分/合并：已导入有封面跳过，没封面进未归类手动处理，不整批重截。")
                 optionGroup(
                     title: "同名检测",
                     options: [
@@ -580,8 +580,8 @@ private struct ImportOptionsSheet: View {
                          { detectDuplicates = false })
                     ],
                     note: detectDuplicates
-                        ? "先选查重位数（默认前 7 位，记住选择）；勾中的合并、没勾的单独，已合并的旧条目也按本次勾选拆分/合并并更新。"
-                        : "全部文件一个文件一个条目，各自刮削/截帧；已合并的旧条目重复导入也会拆开更新。")
+                        ? "先选查重位数（默认前 7 位，记住选择）；勾中的合并、没勾的单独。已导入文件按本次勾选拆分/合并，有封面不重刮/不重截。"
+                        : "全部文件一个文件一个条目。新文件各自刮削/截帧；已导入有封面跳过、没封面进未归类，旧合并条目也会拆开。")
                 if detectDuplicates {
                     prefixLengthStepper
                 }
@@ -711,7 +711,9 @@ private struct ImportOptionsSheet: View {
 
 /// 同名检测勾选页：勾选只决定合并，不决定导入。
 /// 同组勾中的文件合并为一个条目，没勾的每个文件
-/// 单独导入、单独刮削/截帧，全部文件都导入。
+/// 单独成条，全部文件都导入。重复文件只重组：
+/// 有自己封面跳过刮削/截帧，没封面进未归类；
+/// 新文件才按所选模式处理。
 /// 顶部可调查重位数（默认前 7 位，3...15，记住
 /// 选择），调完按已扫描批次即时重新分组，不重扫
 /// 网盘；勾选按文件保留，新组默认未勾。
@@ -797,8 +799,9 @@ private struct DuplicateImportSheet: View {
                 .contentShape(Rectangle())
             }
             Text("勾选只决定合并：同组勾中的合并为一个条目，"
-                 + "没勾的单独导入。已导入文件重复导入会按"
-                 + "本次选择更新并拆分/合并，不会跳过。")
+                 + "没勾的单独导入。已导入文件只按本次选择"
+                 + "拆分/合并：有封面跳过刮削/截帧，没封面"
+                 + "进未归类手动处理；新文件按所选模式处理。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -889,7 +892,20 @@ private struct DuplicateImportSheet: View {
             + "其余单独导入 \(summary.separateFiles) 个，"
             + "本批共 \(summary.resultingEntries) 个条目"
         var updateLine: String =
-            "其中已在库 \(summary.alreadyImportedFiles) 个文件，本次会更新"
+            "其中已在库 \(summary.alreadyImportedFiles) 个文件："
+            + "有封面跳过 \(summary.repeatCoverSkipEntries) 条/"
+            + "\(summary.repeatCoverSkipFiles) 个，"
+            + "没封面进未归类 \(summary.repeatNoCoverEntries) 条/"
+            + "\(summary.repeatNoCoverFiles) 个"
+        if summary.newProcessEntries > 0 {
+            updateLine += "，新文件处理 "
+                + "\(summary.newProcessEntries) 条"
+            if summary.newProcessRepeatFiles > 0 {
+                updateLine += "（含已导入文件 "
+                    + "\(summary.newProcessRepeatFiles) 个"
+                    + "随新文件合并处理）"
+            }
+        }
         if summary.splitOutFiles > 0 {
             updateLine += "，从旧条目拆出 \(summary.splitOutFiles) 个"
         }

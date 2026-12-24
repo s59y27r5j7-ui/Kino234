@@ -89,6 +89,46 @@ struct DuplicateImportCounts {
     /// 本次勾选合并涉及的旧条目被并掉的数量
     /// （两个旧条目并成一个记 1）。
     var mergedAwayEntries: Int = 0
+    /// 已导入且有自己封面、本次跳过刮削/截帧的
+    /// 条目数与其中已导入文件数。
+    var repeatCoverSkipEntries: Int = 0
+    var repeatCoverSkipFiles: Int = 0
+    /// 纯重复导入且没自己封面、进未归类的条目数
+    /// 与已导入文件数。
+    var repeatNoCoverEntries: Int = 0
+    var repeatNoCoverFiles: Int = 0
+    /// 含新文件且没自己封面、按所选模式处理一次
+    /// 的条目数；其中随新文件一起处理的已导入文件数。
+    var newProcessEntries: Int = 0
+    var newProcessRepeatFiles: Int = 0
+}
+
+/// 一次导入目标的处理路线（2.4.3 起重复导入不整批
+/// 重刮/重截，保护 JavDB 账号）：
+/// - skipOwnCover：目标有自己的刮削/高清帧封面，
+///   只重组、不刮削不截帧；新文件并入这种合并
+///   目标也随之跳过。
+/// - repeatNoCover：纯已导入文件且没自己封面，
+///   只重组并进未归类，等用户手动匹配/刮削/截帧。
+/// - processNew：含新文件且没自己封面，按所选
+///   模式处理一次（合并目标只处理一次）。
+struct ImportTargetRoute {
+    enum Kind {
+        case skipOwnCover
+        case repeatNoCover
+        case processNew
+    }
+    var kind: Kind
+    var repeatFiles: Int
+    var newFiles: Int
+    /// 高清帧封面来源旧条目 id 与其来源文件 id：
+    /// 帧图只属于截帧的那个文件，拆分时只有包含
+    /// 该文件的目标保留。
+    var frameSourceID: String? = nil
+    var frameFileID: String? = nil
+    /// 刮削封面来源旧条目 id：真实元数据番号与
+    /// 目标文件/代表番号一致才算自己的封面。
+    var scrapeSourceID: String? = nil
 }
 
 @MainActor
@@ -1854,16 +1894,16 @@ final class LibraryStore: ObservableObject {
     }
 
     /// 增量导入勾选的文件夹/视频文件（导入前整批选模式）：
-    /// - 同一文件按 pickcode/file id 去重不重复建文件记录，
-    ///   但重复导入会按本次选择重组旧条目并更新影片；
+    /// - 同一文件按 pickcode/file id 去重不重复建文件记录；
+    ///   重复导入只按本次选择重组旧条目，不整批重刮/
+    ///   重截：有自己封面跳过，没封面进未归类手动处理；
     /// - 导入过的文件夹（含子文件夹）记录持久化，网盘页显示「已导入」；
     /// - 重复扫描同一目录按最近一次扫描同步：本次扫描范围内
     ///   115 里已不存在的旧记录一并消失，数量与实际统一；
     ///   扫描范围外的旧导入保留，扫描失败/登录失效不误删；
-    /// - mode=.scrape 本批目标逐条强制重刮更新（已达标/
-    ///   手动归类也不跳过，失败保留旧真实信息）；
-    ///   mode=.frameCover 本批目标逐条重新截高清帧作封面，
-    ///   手动归类保留，新条目按原规则进未归类；
+    /// - mode=.scrape 只刮含新文件且没自己封面的目标；
+    ///   mode=.frameCover 只给这类目标截高清帧。纯重复
+    ///   目标永不自动刮削/截帧，保护 JavDB 账号；
     /// - 文件夹内字幕递归收集、按同名匹配到视频一并导入。
     func importSelections(_ selections: [DriveItem],
                           mode: ImportMode = .scrape,
@@ -1951,34 +1991,165 @@ final class LibraryStore: ObservableObject {
         return false
     }
 
+    /// 判断一个导入目标的路线与“自己的封面”归属。
+    /// 封面不复制给别的影片：高清帧只认来源文件，
+    /// 且本地帧图缓存必须还在；刮削封面只认真实
+    /// 元数据番号与目标文件番号一致的来源（合并
+    /// 目标整条吸收旧条目、或单文件旧条目手动匹配
+    /// 时，代表番号即该旧条目元数据番号）。115
+    /// 缩略图不算自己的刮削/高清帧封面。
+    private func importRoute(
+        files: [VideoFile], targetCode: String?,
+        previousKeys: Set<String>,
+        sourceEntries: [LibraryEntry],
+        sourceKeysByID: [String: Set<String>]
+    ) -> ImportTargetRoute {
+        let repeatFiles = files.filter {
+            previousKeys.contains($0.dedupeKey)
+        }.count
+        let newFiles = files.count - repeatFiles
+        let targetKeys = Set(files.map { $0.dedupeKey })
+        let targetFileIDs = Set(files.map { $0.id })
+
+        // 高清帧：按目标文件顺序找帧图来源文件，
+        // 缓存图缺失视为没有可用封面。
+        var frameSource: LibraryEntry?
+        var frameFileID: String?
+        for file in files {
+            if let source = sourceEntries.first(where: {
+                $0.frameCoverFileID == file.id
+                    && targetFileIDs.contains(file.id)
+                    && CoverCache.shared.hasCachedFile(
+                        for: CoverCache.frameCacheKey(
+                            for: $0.id))
+            }) {
+                frameSource = source
+                frameFileID = file.id
+                break
+            }
+        }
+
+        // 刮削封面：真实元数据 + 封面/海报 URL 非空，
+        // 且番号对得上目标文件（或整条旧条目被本次
+        // 目标吸收/单文件旧条目手动匹配）。
+        let targetCodes = Set(files.compactMap { file in
+            file.code.map {
+                CodeExtractor.normalizeKey($0)
+            }
+        })
+        let normalizedTargetCode = targetCode.map {
+            CodeExtractor.normalizeKey($0)
+        }
+        let scrapeCandidates = sourceEntries.enumerated()
+            .filter { item in
+                let source = item.element
+                guard let metadata = source.metadata,
+                      !metadata.isFilenameFallback,
+                      !((metadata.coverURL ?? "").isEmpty
+                        && (metadata.thumbURL ?? "").isEmpty)
+                else { return false }
+                let metadataCode = CodeExtractor
+                    .normalizeKey(metadata.code)
+                if targetCodes.contains(metadataCode)
+                    || metadataCode == normalizedTargetCode {
+                    return true
+                }
+                let sourceKeys = sourceKeysByID[source.id]
+                    ?? Set(source.files.map { $0.dedupeKey })
+                if !sourceKeys.isEmpty,
+                   sourceKeys.isSubset(of: targetKeys) {
+                    return true
+                }
+                return source.files.count == 1
+                    && source.files.first.map {
+                        targetKeys.contains($0.dedupeKey)
+                    } == true
+            }
+            .sorted { left, right in
+                func rank(
+                    _ item: (offset: Int,
+                             element: LibraryEntry)
+                ) -> (Int, Int, Int) {
+                    let metadataCode = item.element.metadata
+                        .map {
+                            CodeExtractor.normalizeKey($0.code)
+                        }
+                    let codeRank =
+                        metadataCode == normalizedTargetCode
+                        ? 0 : 1
+                    let firstFileRank: Int
+                    if let first = files.first,
+                       item.element.files.contains(where: {
+                           $0.dedupeKey == first.dedupeKey
+                       }) {
+                        firstFileRank = 0
+                    } else {
+                        firstFileRank = 1
+                    }
+                    return (codeRank, firstFileRank,
+                            item.offset)
+                }
+                return rank(left) < rank(right)
+            }
+        let scrapeSource = scrapeCandidates.first?.element
+
+        let kind: ImportTargetRoute.Kind
+        if frameSource != nil || scrapeSource != nil {
+            kind = .skipOwnCover
+        } else if newFiles > 0 {
+            kind = .processNew
+        } else {
+            kind = .repeatNoCover
+        }
+        return ImportTargetRoute(
+            kind: kind, repeatFiles: repeatFiles,
+            newFiles: newFiles,
+            frameSourceID: frameSource?.id,
+            frameFileID: frameFileID,
+            scrapeSourceID: scrapeSource?.id)
+    }
+
     /// 同名页汇总：按当前位数分组与勾选模拟本次目标，
     /// 算出合并组数、单独导入文件数、本批条目数、
-    /// 已在库文件数与拆分/合并旧条目数。重复导入
-    /// 不归回旧分组：未勾文件即使已在旧合并条目里，
-    /// 本次也拆成单独条目；勾中文件按本次选择合并。
+    /// 已在库文件数、拆分/合并旧条目数，以及重复
+    /// 导入分流（有封面跳过/没封面进未归类/新文件
+    /// 处理）。重复导入不归回旧分组：未勾文件即使
+    /// 已在旧合并条目里，本次也拆成单独条目；勾中
+    /// 文件按本次选择合并；不整批重刮/重截。
     func duplicateImportCounts(
         review: DuplicateImportReview,
         groups: [DuplicateImportGroup],
         selectedKeys: Set<String>) -> DuplicateImportCounts {
         var ownerByFileKey: [String: String] = [:]
+        var entryByID: [String: LibraryEntry] = [:]
         var sourceKeysByEntryID: [String: Set<String>] = [:]
+        var previousKeys = Set(
+            unrecognizedFiles.map { $0.dedupeKey })
         for entry in entries {
+            if entryByID[entry.id] == nil {
+                entryByID[entry.id] = entry
+            }
             sourceKeysByEntryID[entry.id] = Set(
                 entry.files.map { $0.dedupeKey })
-            for file in entry.files
-            where ownerByFileKey[file.dedupeKey] == nil {
-                ownerByFileKey[file.dedupeKey] = entry.id
+            for file in entry.files {
+                previousKeys.insert(file.dedupeKey)
+                if ownerByFileKey[file.dedupeKey] == nil {
+                    ownerByFileKey[file.dedupeKey] = entry.id
+                }
             }
         }
-        var mergeSets: [[VideoFile]] = []
+        var mergeTargets: [(key: String,
+                            files: [VideoFile])] = []
         var mergedKeys: Set<String> = []
         for group in groups {
             let selected = group.files.filter {
                 selectedKeys.contains($0.dedupeKey)
             }
             if selected.count >= 2 {
-                mergeSets.append(selected)
-                mergedKeys.formUnion(selected.map { $0.dedupeKey })
+                mergeTargets.append(
+                    (key: group.key, files: selected))
+                mergedKeys.formUnion(
+                    selected.map { $0.dedupeKey })
             }
         }
         let separateFiles = review.allVideos.filter {
@@ -1986,10 +2157,13 @@ final class LibraryStore: ObservableObject {
         }
         var splitOutFiles = 0
         func countSplitOut(targetFiles: [VideoFile]) {
-            let targetKeys = Set(targetFiles.map { $0.dedupeKey })
+            let targetKeys = Set(
+                targetFiles.map { $0.dedupeKey })
             for file in targetFiles {
-                guard let owner = ownerByFileKey[file.dedupeKey],
-                      let sourceKeys = sourceKeysByEntryID[owner],
+                guard let owner = ownerByFileKey[
+                        file.dedupeKey],
+                      let sourceKeys =
+                        sourceKeysByEntryID[owner],
                       sourceKeys.count > 1,
                       !targetKeys.isSuperset(of: sourceKeys)
                 else { continue }
@@ -1997,9 +2171,9 @@ final class LibraryStore: ObservableObject {
             }
         }
         var mergedAwayEntries = 0
-        for set in mergeSets {
-            countSplitOut(targetFiles: set)
-            let owners = Set(set.compactMap {
+        for target in mergeTargets {
+            countSplitOut(targetFiles: target.files)
+            let owners = Set(target.files.compactMap {
                 ownerByFileKey[$0.dedupeKey]
             })
             if owners.count > 1 {
@@ -2009,28 +2183,83 @@ final class LibraryStore: ObservableObject {
         for file in separateFiles {
             countSplitOut(targetFiles: [file])
         }
+        // 与落库共用同一路线判断，汇总数字不另算一套。
+        var routes: [ImportTargetRoute] = []
+        func route(files: [VideoFile],
+                   targetCode: String?) {
+            var seen: Set<String> = []
+            var sources: [LibraryEntry] = []
+            for file in files {
+                guard let owner = ownerByFileKey[
+                        file.dedupeKey],
+                      seen.insert(owner).inserted,
+                      let entry = entryByID[owner]
+                else { continue }
+                sources.append(entry)
+            }
+            routes.append(importRoute(
+                files: files, targetCode: targetCode,
+                previousKeys: previousKeys,
+                sourceEntries: sources,
+                sourceKeysByID: sourceKeysByEntryID))
+        }
+        for target in mergeTargets {
+            let codes = Set(
+                target.files.compactMap { $0.code })
+            route(files: target.files,
+                  targetCode: codes.count == 1
+                      ? codes.first : target.key)
+        }
+        for file in separateFiles {
+            route(files: [file],
+                  targetCode: file.code
+                      ?? Self.filenameTitle(for: file))
+        }
+        let skipRoutes = routes.filter {
+            $0.kind == .skipOwnCover
+        }
+        let noCoverRoutes = routes.filter {
+            $0.kind == .repeatNoCover
+        }
+        let processRoutes = routes.filter {
+            $0.kind == .processNew
+        }
         return DuplicateImportCounts(
             totalFiles: review.totalCount,
             duplicateFiles: groups.reduce(0) {
                 $0 + $1.files.count
             },
             duplicateGroups: groups.count,
-            mergeGroups: mergeSets.count,
+            mergeGroups: mergeTargets.count,
             separateFiles: separateFiles.count,
             // 本批条目只由本次目标决定：每个合并组
             // 一条、每个未勾文件一条，与旧分组无关。
-            resultingEntries: mergeSets.count
+            resultingEntries: mergeTargets.count
                 + separateFiles.count,
             alreadyImportedFiles: review.allVideos.filter {
-                ownerByFileKey[$0.dedupeKey] != nil
+                previousKeys.contains($0.dedupeKey)
             }.count,
             splitOutFiles: splitOutFiles,
-            mergedAwayEntries: mergedAwayEntries)
+            mergedAwayEntries: mergedAwayEntries,
+            repeatCoverSkipEntries: skipRoutes.count,
+            repeatCoverSkipFiles: skipRoutes.reduce(0) {
+                $0 + $1.repeatFiles
+            },
+            repeatNoCoverEntries: noCoverRoutes.count,
+            repeatNoCoverFiles: noCoverRoutes.reduce(0) {
+                $0 + $1.repeatFiles
+            },
+            newProcessEntries: processRoutes.count,
+            newProcessRepeatFiles: processRoutes.reduce(0) {
+                $0 + $1.repeatFiles
+            })
     }
 
     /// 同名检测确认：全部文件都导入。勾选只决定合并：
     /// 同组勾中 2+ 个合并为一个条目，没勾的每个文件
-    /// 单独导入、单独刮削/截帧，不跳过任何文件。
+    /// 单独成条。重复文件只重组：有自己封面跳过
+    /// 刮削/截帧，没封面进未归类；新文件才按所选
+    /// 模式刮削/截帧。
     func confirmDuplicateImport(selectedKeys: Set<String>,
                                 prefixLength: Int) {
         guard let review = pendingDuplicateImport,
@@ -2212,9 +2441,9 @@ final class LibraryStore: ObservableObject {
     /// - 重复导入同样重组：已在旧合并条目里的文件
     ///   本次未勾/不检测就拆出单独成条，勾中就合并，
     ///   不再归回旧分组；未扫文件留在原条目；
-    /// - 落库后全部目标条目按本次模式强制更新：
-    ///   刮削模式逐条重刮，截帧模式逐条重截，
-    ///   已达标/手动归类条目也不跳过。
+    /// - 落库后按路线分流：有自己封面的目标跳过，
+    ///   纯重复没封面的进未归类，含新文件且没封面
+    ///   的目标才按本次模式刮削/截帧一次。
     private func finishImport(
         selections: [DriveItem],
         mode: ImportMode,
@@ -2251,11 +2480,13 @@ final class LibraryStore: ObservableObject {
             unmatchedSubtitles.append(subtitle)
         }
 
-        // 重复导入按本次选择重组+更新：先快照旧归属，
+        // 重复导入按本次选择只重组：先快照旧归属，
         // 本批文件从旧条目摘出，再按本次目标落库。
         // 未扫到的文件留在原条目；旧条目被本批文件
         // 全部占满时复用其身份/手动字段，拆出的其余
-        // 条目新建身份并继承手动归类等字段。
+        // 条目新建身份。封面归属与手动归类随后按
+        // 路线收口：有自己封面保留，没封面的纯重复
+        // 条目清手动归类进未归类，不复制别人的封面。
         let originalEntries = entries
         var sourceByID: [String: LibraryEntry] = [:]
         var ownerIDByFileKey: [String: String] = [:]
@@ -2276,8 +2507,16 @@ final class LibraryStore: ObservableObject {
                 }
             }
         }
+        // 新/旧以本批开始前的去重键为准：已在条目或
+        // 未识别列表里的都算重复导入，其余才是新文件。
+        var previousKeys = Set(
+            unrecognizedFiles.map { $0.dedupeKey })
+        for entry in originalEntries {
+            previousKeys.formUnion(
+                entry.files.map { $0.dedupeKey })
+        }
         let alreadyImportedFiles = videos.filter {
-            ownerIDByFileKey[$0.dedupeKey] != nil
+            previousKeys.contains($0.dedupeKey)
         }.count
         let addedFiles = videos.count - alreadyImportedFiles
 
@@ -2443,6 +2682,7 @@ final class LibraryStore: ObservableObject {
         var createdEntries = 0
         var resultingEntryIDs: [String] = []
         var targetSourceIDs: [[String]] = []
+        var routeByEntryID: [String: ImportTargetRoute] = [:]
 
         for (index, target) in targets.enumerated() {
             let sources = sourceIDs(for: target)
@@ -2453,6 +2693,11 @@ final class LibraryStore: ObservableObject {
             let (code, duplicateGroupKey) = targetCode(target)
             let files = target.files.map { refreshedFile($0) }
             let targetFileIDs = Set(files.map { $0.id })
+            let route = importRoute(
+                files: target.files, targetCode: code,
+                previousKeys: previousKeys,
+                sourceEntries: sourceEntries,
+                sourceKeysByID: sourceKeysByID)
 
             var entry: LibraryEntry
             if let shellID = shellIDByTargetIndex[index],
@@ -2493,9 +2738,9 @@ final class LibraryStore: ObservableObject {
                     code: code, firstFile: target.files[0])
                 entry.duplicateGroupKey = duplicateGroupKey
                 createdEntries += 1
-                // 继承手动字段：主来源优先，其余来源补空。
-                // Sofia 这类手动归类拆成多条后每条都保留，
-                // 演员下部数随条目数变。
+                // 先继承手动字段：主来源优先，其余来源
+                // 补空。纯重复没封面的目标随后统一清掉
+                // 手动归类进未归类；有自己封面的保留。
                 for source in sourceEntries {
                     if entry.manualLeadActress == nil {
                         entry.manualLeadActress =
@@ -2520,7 +2765,7 @@ final class LibraryStore: ObservableObject {
                 }
                 // 真实元数据只继承番号与目标一致的来源，
                 // 不把旧合并条目的影片信息复制给拆出的
-                // 其他影片；刮削失败时这份一致的旧信息保留。
+                // 其他影片；路线认定的封面来源随后补回。
                 if let source = sourceEntries.first(where: {
                     guard let metadata = $0.metadata,
                           !metadata.isFilenameFallback
@@ -2534,7 +2779,7 @@ final class LibraryStore: ObservableObject {
                     if source.manuallyMatched {
                         entry.isManuallyMatched = true
                     }
-                    // 封面缓存复制到新身份，更新失败也不丢图。
+                    // 同番号自己的封面缓存复制到新身份。
                     CoverCache.shared.copy(
                         from: source.id, to: entry.id)
                     CoverCache.shared.copy(
@@ -2614,6 +2859,98 @@ final class LibraryStore: ObservableObject {
                !targetFileIDs.contains(fileID) {
                 entry.frameCoverFileID = nil
             }
+            // 自己的刮削封面来源若被上面的通用继承漏掉
+            // （如合并不同番号、单文件手动匹配无番号），
+            // 把该来源的真实元数据/封面缓存补回本条目；
+            // 只补路线认定的来源，不复制别的影片封面。
+            if let scrapeSourceID = route.scrapeSourceID,
+               let scrapeSource = sourceByID[scrapeSourceID],
+               let metadata = scrapeSource.metadata {
+                let currentMatches = entry.metadata.map {
+                    !$0.isFilenameFallback
+                        && CodeExtractor.normalizeKey($0.code)
+                            == CodeExtractor.normalizeKey(
+                                metadata.code)
+                        && !(($0.coverURL ?? "").isEmpty
+                             && ($0.thumbURL ?? "").isEmpty)
+                } ?? false
+                if !currentMatches {
+                    entry.metadata = metadata
+                    entry.state = .success
+                    if scrapeSource.manuallyMatched {
+                        entry.isManuallyMatched = true
+                    }
+                    if entry.id != scrapeSource.id {
+                        CoverCache.shared.copy(
+                            from: scrapeSource.id, to: entry.id)
+                        CoverCache.shared.copy(
+                            from: CoverCache.thumbCacheKey(
+                                for: scrapeSource.id),
+                            to: CoverCache.thumbCacheKey(
+                                for: entry.id))
+                    }
+                }
+                // 单文件手动匹配、文件名无番号：番号以
+                // 手动匹配的元数据为准，不退回文件名。
+                if !target.isMerge,
+                   target.files.first?.code == nil,
+                   CodeExtractor.normalizeKey(entry.code)
+                       != CodeExtractor.normalizeKey(
+                           metadata.code) {
+                    if entry.entryID == nil {
+                        entry.entryID = entry.id
+                    }
+                    entry.code = metadata.code
+                }
+            }
+            // 自己的高清帧封面：只认来源文件那一帧，
+            // 缓存图复制到本条目身份（路线已验缓存存在）。
+            if let frameSourceID = route.frameSourceID,
+               let frameFileID = route.frameFileID {
+                entry.frameCoverFileID = frameFileID
+                if entry.id != frameSourceID {
+                    CoverCache.shared.copy(
+                        from: CoverCache.frameCacheKey(
+                            for: frameSourceID),
+                        to: CoverCache.frameCacheKey(
+                            for: entry.id))
+                }
+            }
+            // 帧封面记录指向本目标文件但本地帧图已不在：
+            // 不冒充有封面，清掉记录等手动重截。
+            if entry.frameCoverFileID != nil,
+               !CoverCache.shared.hasCachedFile(
+                   for: CoverCache.frameCacheKey(
+                       for: entry.id)) {
+                entry.frameCoverFileID = nil
+            }
+            // 纯重复且没自己封面：自动进底部未归类。
+            // 清手动归类/主演与同名合并标记，否则
+            // isIdentified 会把它算已识别、进不了未归类；
+            // 元数据落回本文件的文件名兜底且不带封面
+            // （115 缩略图不算封面），文件/字幕/进度
+            // 保留，用户在未归类里手动匹配/刮削/截帧。
+            if route.kind == .repeatNoCover {
+                entry.manualCategoryActress = nil
+                entry.manualCategoryUpdatedAt = nil
+                entry.manualLeadActress = nil
+                entry.manualLeadActressUpdatedAt = nil
+                entry.leadActressConfirmed = nil
+                entry.uncategorizedFolderID = nil
+                entry.duplicateGroupKey = nil
+                entry.preferredPan115CoverFileID = nil
+                entry.frameCoverFileID = nil
+                entry.isManuallyMatched = nil
+                entry.metadata = nil
+                var fallback = filenameFallbackMetadata(
+                    for: entry)
+                fallback.coverURL = nil
+                fallback.thumbURL = nil
+                entry.metadata = fallback
+                entry.state = .success
+            }
+            routeByEntryID[entry.id] = route
+
             // 手动匹配标记只在元数据番号与目标一致时
             // 保留；拆出的其他影片不冒充手动匹配。
             if entry.manuallyMatched,
@@ -2750,18 +3087,21 @@ final class LibraryStore: ObservableObject {
         // 与文件数分开报，用户可对账。
         let resultingEntries = resultingEntryIDs.count
 
-        // 本次更新队列：全部目标条目都更新，已达标/
-        // 手动归类也不跳过。刮削模式有代表番号的逐条
-        // 强制重刮；无番号/同名强制合并条目按文件名
-        // 刷新兜底（手动归类保留）。截帧模式无真实
-        // 元数据的先落文件名兜底，随后全部逐条重截，
-        // 已有真实元数据不因截帧被清掉。
+        // 本次处理队列只收含新文件且没自己封面的
+        // 目标：有封面跳过、纯重复没封面进未归类的
+        // 都不进队列，永不自动刮削/截帧。刮削模式
+        // 有代表番号的刮一次；无番号/同名强制合并
+        // 条目按文件名兜底。截帧模式无真实元数据的
+        // 先落文件名兜底，随后逐条截帧，已有真实
+        // 元数据不因截帧被清掉。
         var forceScrapeEntryIDs: Set<String> = []
         var filenameFallbackEntryIDs: Set<String> = []
         for entryID in resultingEntryIDs {
-            guard let entry = entries.first(where: {
-                $0.matchesIdentity(entryID)
-            }) else { continue }
+            guard routeByEntryID[entryID]?.kind
+                    == .processNew,
+                  let entry = entries.first(where: {
+                      $0.matchesIdentity(entryID)
+                  }) else { continue }
             switch mode {
             case .scrape:
                 let hasRepresentativeCode =
@@ -2862,11 +3202,37 @@ final class LibraryStore: ObservableObject {
         lastScanRootName = folders.first?.name ?? selections.first?.name
         lastScanDate = Date()
         saveCache()
-        // 对账汇总：文件数、新导入/已在库更新、拆分/
-        // 合并旧条目、本批条目分开写清，不再有跳过数。
+        // 对账汇总：文件数、新/重复、拆分/合并旧
+        // 条目、本批条目与三路分流分开写清。重复
+        // 文件数 = 有封面跳过 + 没封面进未归类 +
+        // 随新文件合并处理的已导入文件，可核对。
+        let finalRoutes = resultingEntryIDs.compactMap {
+            routeByEntryID[$0]
+        }
+        let skipRoutes = finalRoutes.filter {
+            $0.kind == .skipOwnCover
+        }
+        let noCoverRoutes = finalRoutes.filter {
+            $0.kind == .repeatNoCover
+        }
+        let processRoutes = finalRoutes.filter {
+            $0.kind == .processNew
+        }
+        let skipRepeatFiles = skipRoutes.reduce(0) {
+            $0 + $1.repeatFiles
+        }
+        let skipNewFiles = skipRoutes.reduce(0) {
+            $0 + $1.newFiles
+        }
+        let noCoverFiles = noCoverRoutes.reduce(0) {
+            $0 + $1.repeatFiles
+        }
+        let processRepeatFiles = processRoutes.reduce(0) {
+            $0 + $1.repeatFiles
+        }
         var summary = "导入完成：文件 \(videos.count) 个"
-            + "（新导入 \(addedFiles) 个，"
-            + "已在库更新 \(alreadyImportedFiles) 个），"
+            + "（新文件 \(addedFiles) 个，"
+            + "已导入重复 \(alreadyImportedFiles) 个），"
             + "合并 \(mergeGroupCount) 组，"
             + "其余单独导入 \(separateFileCount) 个"
         if splitOutFiles > 0 {
@@ -2878,6 +3244,18 @@ final class LibraryStore: ObservableObject {
         summary += "，本批共 \(resultingEntries) 个条目"
             + "（新建 \(createdEntries) 个），"
             + "媒体库共 \(entries.count) 部"
+        summary += "。有封面跳过 \(skipRoutes.count) 条"
+            + "（已导入文件 \(skipRepeatFiles) 个"
+            + (skipNewFiles > 0
+                ? "，新文件 \(skipNewFiles) 个随合并跳过"
+                : "")
+            + "），没封面进未归类 \(noCoverRoutes.count) 条"
+            + "（已导入文件 \(noCoverFiles) 个），"
+            + "新文件处理 \(processRoutes.count) 条"
+            + (processRepeatFiles > 0
+                ? "（含已导入文件 \(processRepeatFiles) 个"
+                    + "随新文件合并处理）"
+                : "")
         if removedStaleFiles > 0 {
             summary += "，同步移除已不存在的 "
                 + "\(removedStaleFiles) 个文件"
@@ -2886,24 +3264,44 @@ final class LibraryStore: ObservableObject {
 
         switch mode {
         case .scrape:
-            await scrapePending(
-                onlyEntryIDs: forceScrapeEntryIDs,
-                forceUpdateEntryIDs: forceScrapeEntryIDs,
-                completionSummary: summary,
-                fallbackUpdatedCount:
-                    filenameFallbackEntryIDs.count)
+            if forceScrapeEntryIDs.isEmpty {
+                progressText = summary
+                    + (filenameFallbackEntryIDs.isEmpty
+                        ? "。本次没有新文件需要刮削，"
+                            + "未请求 JavDB。"
+                        : "。新条目无可刮番号/同名合并，"
+                            + "已按文件名入库 "
+                            + "\(filenameFallbackEntryIDs.count) 部，"
+                            + "未请求 JavDB。")
+            } else {
+                await scrapePending(
+                    onlyEntryIDs: forceScrapeEntryIDs,
+                    forceUpdateEntryIDs: forceScrapeEntryIDs,
+                    completionSummary: summary,
+                    fallbackUpdatedCount:
+                        filenameFallbackEntryIDs.count)
+            }
         case .frameCover:
-            await captureFrameCoversForImport(
-                entryIDs: Set(resultingEntryIDs),
-                summary: summary)
+            let processEntryIDs = Set(
+                resultingEntryIDs.filter {
+                    routeByEntryID[$0]?.kind == .processNew
+                })
+            if processEntryIDs.isEmpty {
+                progressText = summary
+                    + "。本次没有新文件需要截帧，"
+                    + "未重新截取高清帧。"
+            } else {
+                await captureFrameCoversForImport(
+                    entryIDs: processEntryIDs,
+                    summary: summary)
+            }
         }
     }
 
-    /// 截帧模式导入收尾：本批全部目标条目逐条重新
-    /// 截高清帧作主封面（重复导入也更新，不因已识别/
-    /// 手动归类/已有帧封面跳过）。失败保留原封面与
-    /// 元数据，登录失效整队停。手动归类条目截完仍在
-    /// 原演员名下，新条目按原规则进未归类。
+    /// 截帧模式导入收尾：只给含新文件且没自己封面
+    /// 的目标逐条截高清帧作主封面；纯重复目标不进
+    /// 本队列。失败条目留在未归类等手动截帧/匹配，
+    /// 登录失效整队停。
     private func captureFrameCoversForImport(
         entryIDs: Set<String>, summary: String) async {
         let targets = entries.filter {
@@ -2914,7 +3312,8 @@ final class LibraryStore: ObservableObject {
         guard !targets.isEmpty else {
             progressText = summary
                 + "。截帧失败 \(skippedNoPickcode) 部"
-                + "（文件没有 pickcode），已保留原封面"
+                + "（文件没有 pickcode），"
+                + "已进未归类，可手动处理"
             return
         }
         var succeeded = 0
@@ -2959,17 +3358,19 @@ final class LibraryStore: ObservableObject {
                 + "。115 登录已失效，截帧已停下"
                 + "（成功 \(succeeded) 部，失败 \(failed) 部，"
                 + "未截 \(notAttempted) 部），"
-                + "已保留原封面，重新登录后重复导入即可更新"
+                + "未截条目在未归类，重新登录后手动截帧"
         } else if Task.isCancelled {
             progressText = summary
                 + "。截帧已取消：成功 \(succeeded) 部，"
                 + "失败 \(failed) 部，未截 \(notAttempted) 部，"
-                + "已保留原封面"
+                + "未截条目在未归类，可手动截帧"
         } else {
             progressText = summary
-                + "。截高清帧成功 \(succeeded) 部"
+                + "。新条目截高清帧成功 \(succeeded) 部"
                 + (failed > 0
-                    ? "，失败 \(failed) 部（已保留原封面）" : "")
+                    ? "，失败 \(failed) 部"
+                        + "（已进未归类，可手动处理）"
+                    : "")
         }
     }
 
@@ -3162,11 +3563,12 @@ final class LibraryStore: ObservableObject {
     ///   刮削），nil 时处理全部未达标（失败页重试用）。
     /// - Parameter completionSummary: 导入对账汇总，
     ///   刮削结束文案带上它，文件数/条目数可核对。
-    /// - Parameter forceUpdateEntryIDs: 重复导入目标，
-    ///   即使已达标/手动匹配/封面齐全也逐条重刮更新；
-    ///   失败保留旧真实元数据/封面，不落文件名兜底覆盖。
-    /// - Parameter fallbackUpdatedCount: 本批无可刮番号/
-    ///   同名强制条目已按文件名刷新的数量，汇总用。
+    /// - Parameter forceUpdateEntryIDs: 导入时含新文件
+    ///   且没自己封面的目标，必须真的刮一次（不走
+    ///   补封面捷径）；纯重复目标永不进此集合。
+    ///   失败保留旧真实元数据，不落文件名兜底覆盖。
+    /// - Parameter fallbackUpdatedCount: 本批新条目无
+    ///   可刮番号/同名合并、已按文件名入库的数量。
     private func scrapePending(
         onlyEntryIDs: Set<String>? = nil,
         forceUpdateEntryIDs: Set<String> = [],
@@ -3176,7 +3578,7 @@ final class LibraryStore: ObservableObject {
         // （如用户清过封面缓存）：后者只补下封面，不重刮元数据。
         // 手动匹配条目不自动重刮（避免覆盖用户修改），仅在已达标但
         // 封面文件缺失时补下封面。forceUpdate 例外：
-        // 用户重复导入就是为了更新，必须真的重刮。
+        // 含新文件且没自己封面的导入目标必须刮一次。
         let pendingCodes = entries
             .filter { entry in
                 if let onlyEntryIDs,
@@ -3188,8 +3590,9 @@ final class LibraryStore: ObservableObject {
                     return entry.isLibraryVisible
                         && !CoverCache.shared.hasCachedFile(for: entry.posterCacheKey)
                 }
-                // 文件名兜底条目每次重试/重新导入都再试刮削，
-                // 成功后覆盖文件名标题与 115 封面。
+                // 文件名兜底条目在用户手动重试时再试刮削，
+                // 成功后覆盖文件名标题与 115 封面。重复
+                // 导入不走这里（纯重复目标不进刮削队列）。
                 if entry.metadata?.isFilenameFallback == true {
                     // 无番号文件没有可刮的番号，不自动重试，
                     // 用户可在详情「修改匹配」手动填番号刮削。
@@ -3208,9 +3611,12 @@ final class LibraryStore: ObservableObject {
             if let completionSummary {
                 progressText = completionSummary
                     + (fallbackUpdatedCount > 0
-                        ? "。无可刮番号/同名合并条目已按文件名更新 "
-                            + "\(fallbackUpdatedCount) 部"
-                        : "。刮削更新完成")
+                        ? "。新条目无可刮番号/同名合并，"
+                            + "已按文件名入库 "
+                            + "\(fallbackUpdatedCount) 部，"
+                            + "未请求 JavDB。"
+                        : "。本次没有新文件需要刮削，"
+                            + "未请求 JavDB。")
             } else {
                 progressText = "全部影片已刮削完成"
             }
@@ -3239,7 +3645,7 @@ final class LibraryStore: ObservableObject {
                 forceUpdateEntryIDs.contains(code)
             do {
                 // 已有成功元数据、只是封面文件缺失：按已存封面地址补下即可。
-                // 强制更新不走补封面捷径，必须重刮元数据。
+                // 含新文件的导入目标不走补封面捷径，必须刮元数据。
                 if !isForceUpdate,
                    let entry = entries.first(where: { $0.matchesIdentity(code) }),
                    entry.isLibraryVisible, let metadata = entry.metadata,
@@ -3296,9 +3702,10 @@ final class LibraryStore: ObservableObject {
                     entries[index].metadata = merged
                     entries[index].state = .success
                     if isForceUpdate {
-                        // 本次选刮削，刮削封面 supersede
-                        // 旧帧/115 主封面偏好；手动归类/
-                        // 主演/文件夹/进度不动。
+                        // 本次为新文件选刮削且刮成功，刮削
+                        // 封面 supersede 旧帧/115 主封面
+                        // 偏好；手动归类/主演/文件夹/进度
+                        // 不动。纯重复目标不会走到这里。
                         entries[index]
                             .preferredPan115CoverFileID = nil
                         entries[index].frameCoverFileID = nil
@@ -3326,9 +3733,10 @@ final class LibraryStore: ObservableObject {
                 return
             } catch {
                 scrapeFailed += 1
-                // 强制更新失败且已有真实元数据：原样保留
-                // 元数据/封面/手动归类，不被文件名兜底覆盖。
-                // 无旧真实信息时才落文件名兜底进媒体库。
+                // 含新文件目标刮削失败且已有真实元数据：
+                // 原样保留元数据/手动归类，不被文件名
+                // 兜底覆盖。无旧真实信息时才落文件名
+                // 兜底进未归类，等用户手动处理。
                 let hasRealMetadata = entries.first(
                     where: { $0.matchesIdentity(code) })
                     .flatMap { $0.metadata }
@@ -3348,13 +3756,15 @@ final class LibraryStore: ObservableObject {
         saveCache()
         let scrapeNote: String
         if completionSummary != nil {
-            scrapeNote = "刮削更新成功 \(scrapeSucceeded) 部"
+            scrapeNote = "新文件刮削成功 \(scrapeSucceeded) 部"
                 + (scrapeFailed > 0
                     ? "，失败/无匹配 \(scrapeFailed) 部"
-                        + "（有旧信息的已保留）"
+                        + "（有旧信息的已保留，"
+                        + "其余已进未归类）"
                     : "")
                 + (fallbackUpdatedCount > 0
-                    ? "，无可刮番号/同名合并条目已按文件名更新 "
+                    ? "，新条目无可刮番号/同名合并，"
+                        + "已按文件名入库 "
                         + "\(fallbackUpdatedCount) 部"
                     : "")
         } else {
@@ -4614,8 +5024,9 @@ final class CoverCache {
         try? FileManager.default.removeItem(at: fileURL(for: code))
     }
 
-    /// 复制封面缓存到另一条目身份（旧合并条目拆分时，
-    /// 拆出的条目先继承原封面，更新失败也不丢图）。
+    /// 复制封面缓存到另一条目身份（只用于路线认定
+    /// 的自己的封面：同番号刮削封面或来源文件帧图，
+    /// 不把封面复制给别的影片）。
     @discardableResult
     func copy(from oldCode: String, to newCode: String) -> Bool {
         guard oldCode != newCode else { return true }
