@@ -7,7 +7,7 @@ enum MatchEditTarget: Identifiable {
 
     var id: String {
         switch self {
-        case .entry(let entry): return "entry-\(entry.code)"
+        case .entry(let entry): return "entry-\(entry.id)"
         case .unrecognized(let file): return "file-\(file.id)"
         }
     }
@@ -166,12 +166,12 @@ struct MatchEditView: View {
     @ViewBuilder
     private func coverSection(_ entry: LibraryEntry) -> some View {
         // 从 store 取最新条目，选完立即刷新勾选状态。
-        let current = store.entries.first { $0.code == entry.code }
+        let current = store.entries.first { $0.id == entry.id }
             ?? entry
         let panFiles = current.filesWithPan115Cover
         Section("主封面") {
             Button {
-                setCover(code: current.code, fileID: nil)
+                setCover(code: current.id, fileID: nil)
             } label: {
                 HStack {
                     Text("刮削封面")
@@ -186,11 +186,11 @@ struct MatchEditView: View {
             .disabled(isWorking || isSettingCover)
             ForEach(panFiles) { file in
                 Button {
-                    setCover(code: current.code, fileID: file.id)
+                    setCover(code: current.id, fileID: file.id)
                 } label: {
                     HStack(spacing: 10) {
                         CachedImageView(
-                            code: current.code,
+                            code: current.id,
                             urlString: file.thumbURL,
                             // 预览按文件分开缓存，避免多文件时
                             // 互相冒充；选定后主封面另存独立键。
@@ -218,9 +218,9 @@ struct MatchEditView: View {
             if current.usesFrameCover {
                 HStack(spacing: 10) {
                     CachedImageView(
-                        code: current.code, urlString: nil,
+                        code: current.id, urlString: nil,
                         cacheKey: CoverCache.frameCacheKey(
-                            for: current.code),
+                            for: current.id),
                         mode: .fill, maxPixelDimension: 300,
                         revision: store.coverRevision)
                         .frame(width: 54, height: 40)
@@ -237,7 +237,7 @@ struct MatchEditView: View {
             // 也不自动批量拉取；生成封面读不到时同一次点击内
             // 截视频一帧作主封面兜底）。
             Button {
-                readPan115Cover(code: current.code)
+                readPan115Cover(code: current.id)
             } label: {
                 HStack(spacing: 8) {
                     if isReadingPan115Cover {
@@ -323,7 +323,7 @@ struct MatchEditView: View {
             switch target {
             case .entry(let entry):
                 finalCode = try await store.rematchEntry(
-                    code: entry.code, newCode: trimmedCode)
+                    code: entry.id, newCode: trimmedCode)
             case .unrecognized(let file):
                 finalCode = try await store.matchUnrecognizedFile(
                     file, newCode: trimmedCode)
@@ -344,7 +344,7 @@ struct MatchEditView: View {
             switch target {
             case .entry(let entry):
                 finalCode = try await store.saveManualEntry(
-                    code: entry.code, newCode: trimmedCode, title: title,
+                    code: entry.id, newCode: trimmedCode, title: title,
                     actresses: parsedActresses, coverURLString: coverURLText)
             case .unrecognized(let file):
                 finalCode = try await store.saveManualUnrecognizedFile(

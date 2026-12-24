@@ -84,10 +84,17 @@ struct LibraryView: View {
             .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel("搜索")
             Menu {
-                Picker("排序", selection: $sortOrder) {
-                    ForEach(LibrarySortOrder.allCases) { order in
-                        Label(order.title, systemImage: order.systemImage)
-                            .tag(order)
+                ForEach(LibrarySortOrder.allCases) { order in
+                    Button {
+                        withAnimation(AppAnimation.standard) {
+                            sortOrder = order
+                        }
+                        order.persist(key: "library-home")
+                    } label: {
+                        Label(
+                            order.title,
+                            systemImage: sortOrder == order
+                                ? "checkmark" : order.systemImage)
                     }
                 }
             } label: {
@@ -194,7 +201,7 @@ struct LibraryView: View {
                 // LazyHStack：只创建可见卡片。此前普通 HStack
                 // 一次性创建全部条目视图并触发全部封面加载。
                 LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(watching, id: \.entry.code) { item in
+                    ForEach(watching, id: \.entry.id) { item in
                         Button {
                             play(item.entry, progress: item.progress)
                         } label: {
@@ -210,7 +217,7 @@ struct LibraryView: View {
                                 Label("查看详情", systemImage: "info.circle")
                             }
                             Button(role: .destructive) {
-                                store.clearProgress(code: item.entry.code)
+                                store.clearProgress(code: item.entry.id)
                             } label: {
                                 Label("清除播放进度", systemImage: "trash")
                             }
@@ -227,7 +234,7 @@ struct LibraryView: View {
             entry.files.first(where: { $0.id == saved.fileID })
         } ?? entry.preferredPlayableFile
         if let file {
-            playbackRequest = PlaybackRequest(code: entry.code, file: file)
+            playbackRequest = PlaybackRequest(code: entry.id, file: file)
         }
     }
 
@@ -332,7 +339,7 @@ struct LibraryView: View {
                         } label: {
                             PosterCell(
                                 entry: entry,
-                                progress: store.progress(for: entry.code),
+                                progress: store.progress(for: entry.id),
                                 coverRevision: store.coverRevision)
                                 .equatable()
                                 .frame(width: cardWidth)
@@ -350,14 +357,14 @@ struct LibraryView: View {
     private func posterContextMenu(_ entry: LibraryEntry) -> some View {
         if let file = entry.preferredPlayableFile {
             Button {
-                playbackRequest = PlaybackRequest(code: entry.code, file: file)
+                playbackRequest = PlaybackRequest(code: entry.id, file: file)
             } label: {
                 Label("播放", systemImage: "play.fill")
             }
         }
-        if store.progress(for: entry.code) != nil {
+        if store.progress(for: entry.id) != nil {
             Button(role: .destructive) {
-                store.clearProgress(code: entry.code)
+                store.clearProgress(code: entry.id)
             } label: {
                 Label("清除播放进度", systemImage: "trash")
             }
@@ -692,7 +699,7 @@ struct EntryGridView: View {
         // 移动后立即从当前网格消失：toFolder 只留未分组的，
         // inFolder 只留还在该文件夹的。
         sortOrder.sorted(entries.compactMap {
-            store.entry(code: $0.code)
+            store.entry(code: $0.id)
         }.filter { entry in
             switch moveMode {
             case .none:
@@ -741,11 +748,20 @@ struct EntryGridView: View {
                         .opacity(displayed.isEmpty || !canDelete
                                  ? 0.45 : 1)
                         Menu {
-                            Picker("排序", selection: $sortOrder) {
-                                ForEach(LibrarySortOrder.allCases) { order in
-                                    Label(order.title,
-                                          systemImage: order.systemImage)
-                                        .tag(order)
+                            ForEach(LibrarySortOrder.allCases) { order in
+                                Button {
+                                    withAnimation(
+                                        AppAnimation.standard) {
+                                        sortOrder = order
+                                    }
+                                    order.persist(
+                                        key: sortStorageKey)
+                                } label: {
+                                    Label(
+                                        order.title,
+                                        systemImage: sortOrder == order
+                                            ? "checkmark"
+                                            : order.systemImage)
                                 }
                             }
                         } label: {
@@ -776,7 +792,7 @@ struct EntryGridView: View {
                     ForEach(displayed) { entry in
                         if isSelecting {
                             Button {
-                                toggleSelection(entry.code)
+                                toggleSelection(entry.id)
                             } label: {
                                 selectableCell(entry)
                             }
@@ -788,7 +804,7 @@ struct EntryGridView: View {
                                 PosterCell(
                                     entry: entry,
                                     progress: store.progress(
-                                        for: entry.code),
+                                        for: entry.id),
                                     coverRevision: store.coverRevision)
                                     .equatable()
                             }
@@ -797,14 +813,14 @@ struct EntryGridView: View {
                                 if let file = entry.preferredPlayableFile {
                                     Button {
                                         playbackRequest = PlaybackRequest(
-                                            code: entry.code, file: file)
+                                            code: entry.id, file: file)
                                     } label: {
                                         Label("播放",
                                               systemImage: "play.fill")
                                     }
                                 }
                                 Button(role: .destructive) {
-                                    singleDeleteCode = entry.code
+                                    singleDeleteCode = entry.id
                                 } label: {
                                     Label("删除此影片",
                                           systemImage: "trash")
@@ -826,7 +842,8 @@ struct EntryGridView: View {
         .toolbar(.hidden, for: .navigationBar)
         .animation(AppAnimation.standard, value: isSelecting)
         .animation(AppAnimation.standard,
-                   value: displayed.map { $0.code })
+                   value: displayed.map { $0.id })
+        .animation(AppAnimation.standard, value: sortOrder)
         .safeAreaInset(edge: .bottom) {
             if isSelecting {
                 selectionBar(displayed)
@@ -1023,9 +1040,9 @@ struct EntryGridView: View {
     }
 
     private func selectableCell(_ entry: LibraryEntry) -> some View {
-        let selected = selectedCodes.contains(entry.code)
+        let selected = selectedCodes.contains(entry.id)
         return PosterCell(entry: entry,
-                          progress: store.progress(for: entry.code),
+                          progress: store.progress(for: entry.id),
                           coverRevision: store.coverRevision)
             .equatable()
             .overlay(alignment: .topTrailing) {
@@ -1060,7 +1077,7 @@ struct EntryGridView: View {
             HStack(spacing: 8) {
                 Button(allSelected ? "取消全选" : "全选") {
                     selectedCodes = allSelected
-                        ? [] : Set(displayed.map { $0.code })
+                        ? [] : Set(displayed.map { $0.id })
                 }
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.accentColor)
@@ -1556,7 +1573,7 @@ struct UncategorizedView: View {
                             PosterCell(
                                 entry: entry,
                                 progress: store.progress(
-                                    for: entry.code),
+                                    for: entry.id),
                                 coverRevision: store.coverRevision)
                                 .equatable()
                                 .frame(width: 110)
@@ -1662,7 +1679,7 @@ struct SearchView: View {
                             } label: {
                                 PosterCell(
                                     entry: entry,
-                                    progress: store.progress(for: entry.code),
+                                    progress: store.progress(for: entry.id),
                                 coverRevision: store.coverRevision)
                                     .equatable()
                             }
@@ -1674,7 +1691,7 @@ struct SearchView: View {
                 }
             }
             .animation(AppAnimation.standard,
-                       value: results.map { $0.code })
+                       value: results.map { $0.id })
         }
         .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -1963,26 +1980,43 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
     }
 
     func sorted(_ entries: [LibraryEntry]) -> [LibraryEntry] {
+        // 主键相等时按番号/身份定序：切换排序后顺序
+        // 确定变化，不依赖原数组顺序看起来像没生效。
+        func tieBreak(_ left: LibraryEntry,
+                      _ right: LibraryEntry) -> Bool {
+            left.code != right.code
+                ? left.code < right.code : left.id < right.id
+        }
         switch self {
         case .recentlyAdded:
             return entries.sorted {
-                ($0.metadata?.scrapedAt ?? Date.distantPast)
-                    > ($1.metadata?.scrapedAt ?? Date.distantPast)
+                let left = $0.metadata?.scrapedAt
+                    ?? Date.distantPast
+                let right = $1.metadata?.scrapedAt
+                    ?? Date.distantPast
+                return left != right ? left > right
+                    : tieBreak($0, $1)
             }
         case .releaseDate:
             return entries.sorted {
-                ($0.metadata?.releaseDate ?? "")
-                    > ($1.metadata?.releaseDate ?? "")
+                let left = $0.metadata?.releaseDate ?? ""
+                let right = $1.metadata?.releaseDate ?? ""
+                return left != right ? left > right
+                    : tieBreak($0, $1)
             }
         case .rating:
             // 评分只解析一次：此前每次比较都 Double(String)。
             return entries
                 .map { (entry: $0,
                         rating: Double($0.metadata?.rating ?? "") ?? 0) }
-                .sorted { $0.rating > $1.rating }
+                .sorted {
+                    $0.rating != $1.rating
+                        ? $0.rating > $1.rating
+                        : tieBreak($0.entry, $1.entry)
+                }
                 .map { $0.entry }
         case .code:
-            return entries.sorted { $0.code < $1.code }
+            return entries.sorted { tieBreak($0, $1) }
         }
     }
 }

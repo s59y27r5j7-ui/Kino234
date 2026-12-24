@@ -1331,7 +1331,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.4.0" }
+    static var versionText: String { "v2.4.1" }
 }
 
 // MARK: - 设置行组件
@@ -1491,7 +1491,7 @@ struct LeadActressChoiceView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("\(choice.code)《\(choice.title)》刮到 "
+                    Text("\(choice.displayCode ?? choice.code)《\(choice.title)》刮到 "
                          + "\(choice.actresses.count) 位女优，"
                          + "选一位作主演员，影片按她归类。")
                         .font(.footnote)

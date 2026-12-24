@@ -72,7 +72,7 @@ extension LibraryStore {
             magic: KinoBackupManifest.magicValue,
             formatVersion: KinoBackupManifest.currentFormatVersion,
             exportedAt: Date(),
-            appVersion: "2.4.0",
+            appVersion: "2.4.1",
             entries: entries,
             unrecognizedFiles: unrecognizedFiles,
             uncategorizedFolders: uncategorizedFolders,
@@ -401,15 +401,24 @@ extension LibraryStore {
             }
         }
 
-        // 已有条目索引：文件键 + 番号键。
+        // 已有条目索引：文件键 + 条目身份 + 番号键。
+        // 同番号分开的条目（entryID 非 nil）只按文件键
+        // 或身份匹配，绝不按番号兜底合并到兄弟条目；
+        // 番号兜底只用于旧备份/旧条目（无 entryID）。
         var indexByFileKey: [String: Int] = [:]
         var indexByCodeKey: [String: Int] = [:]
+        var indexByEntryID: [String: Int] = [:]
         func rebuildIndex() {
             indexByFileKey = [:]
             indexByCodeKey = [:]
+            indexByEntryID = [:]
             for (index, entry) in entries.enumerated() {
-                indexByCodeKey[
-                    CodeExtractor.normalizeKey(entry.code)] = index
+                indexByEntryID[entry.id] = index
+                if entry.entryID == nil {
+                    indexByCodeKey[
+                        CodeExtractor.normalizeKey(entry.code)]
+                        = index
+                }
                 for file in entry.files {
                     indexByFileKey[file.dedupeKey] = index
                     if !file.pickcode.isEmpty {
@@ -433,7 +442,10 @@ extension LibraryStore {
                     break
                 }
             }
-            if matchIndex == nil {
+            if matchIndex == nil, backupEntry.entryID != nil {
+                matchIndex = indexByEntryID[backupEntry.id]
+            }
+            if matchIndex == nil, backupEntry.entryID == nil {
                 matchIndex = indexByCodeKey[
                     CodeExtractor.normalizeKey(backupEntry.code)]
             }

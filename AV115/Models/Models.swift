@@ -227,7 +227,19 @@ enum ScrapeState: Codable, Equatable {
 
 /// 海报墙中的一条：一个番号 + 对应文件 + 刮削结果。
 struct LibraryEntry: Identifiable, Codable, Equatable {
-    var id: String { code }
+    /// 独立条目身份：同番号多个文件分开导入时，每条
+    /// 有自己的 entryID（按文件去重键派生），列表/删除/
+    /// 归类/进度/封面缓存都按它区分，不再靠番号唯一。
+    /// 旧条目为 nil，id 退回番号，旧数据零迁移。
+    /// 旧缓存/旧备份无此字段，Optional 兼容解码。
+    var entryID: String? = nil
+    var id: String { entryID ?? code }
+
+    /// 按身份键匹配：新条目只认 entryID，旧条目认番号。
+    /// 同番号分开的多条不会被一个番号键同时命中。
+    func matchesIdentity(_ key: String) -> Bool {
+        id == key
+    }
     /// 番号（用户可在「修改匹配」里改，故为 var）。
     var code: String
     var files: [VideoFile]
@@ -278,7 +290,7 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     var manualCategoryActress: String? = nil
     /// 手动归类最后修改时间（备份合并判断用）。旧缓存无此字段。
     var manualCategoryUpdatedAt: Date? = nil
-    /// 同名检测时用户勾选 2+ 个前七位相同文件而强制
+    /// 同名检测时用户勾选 2+ 个同前缀文件而强制
     /// 合并成的条目键（如 DLDSS-5）。这类条目不按该键
     /// 刮削，以文件名兜底信息显示，详情里列全部勾选文件。
     /// 旧缓存无此字段，Optional 兼容解码。
@@ -390,9 +402,9 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 缓存，切换主封面来源时互不冒充、切回刮削封面不用
     /// 重新下载。
     var mainCoverCacheKey: String {
-        if usesPan115Cover { return CoverCache.pan115CacheKey(for: code) }
-        if usesFrameCover { return CoverCache.frameCacheKey(for: code) }
-        return code
+        if usesPan115Cover { return CoverCache.pan115CacheKey(for: id) }
+        if usesFrameCover { return CoverCache.frameCacheKey(for: id) }
+        return id
     }
 
     /// 海报墙用图：优先竖版正面封面 thumb_url，裁切填满竖版格子
@@ -411,12 +423,12 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 海报图缓存键：115 主封面、视频帧封面、竖版图与发售
     /// 封面分开缓存。
     var posterCacheKey: String {
-        if usesPan115Cover { return CoverCache.pan115CacheKey(for: code) }
-        if usesFrameCover { return CoverCache.frameCacheKey(for: code) }
+        if usesPan115Cover { return CoverCache.pan115CacheKey(for: id) }
+        if usesFrameCover { return CoverCache.frameCacheKey(for: id) }
         if let thumb = metadata?.thumbURL, !thumb.isEmpty {
-            return CoverCache.thumbCacheKey(for: code)
+            return CoverCache.thumbCacheKey(for: id)
         }
-        return code
+        return id
     }
 
     /// 海报图是否来自横版发售封面（需裁右半正面填充竖格）。
@@ -553,7 +565,10 @@ struct LibraryCache: Codable {
 /// 用户选定后按所选主演归类；跳过暂用第一位。
 struct LeadActressChoice: Identifiable, Equatable {
     var id: String { code }
+    /// 条目身份键（entryID 或旧条目番号），定位条目用。
     var code: String
+    /// 展示用真番号（身份键可能是 entry-xxx，不直接显示）。
+    var displayCode: String? = nil
     var title: String
     var actresses: [String]
 }

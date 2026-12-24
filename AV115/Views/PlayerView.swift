@@ -1111,7 +1111,7 @@ struct PlayerView: View {
     }
 
     private var playlistIndex: Int? {
-        playlist.firstIndex(where: { $0.code == currentRequest.code })
+        playlist.firstIndex(where: { $0.id == currentRequest.code })
     }
 
     private var canPlayPrevious: Bool { (playlistIndex ?? 0) > 0 }
@@ -1127,7 +1127,7 @@ struct PlayerView: View {
         guard playlist.indices.contains(target),
               let file = playlist[target].preferredPlayableFile
         else { return }
-        switchTo(PlaybackRequest(code: playlist[target].code, file: file))
+        switchTo(PlaybackRequest(code: playlist[target].id, file: file))
     }
 
     private func switchTo(_ next: PlaybackRequest) {
@@ -1144,14 +1144,14 @@ struct PlayerView: View {
     @ViewBuilder
     private var playlistContent: some View {
         let currentEntry = store.entries.first(
-            where: { $0.code == currentRequest.code })
+            where: { $0.matchesIdentity(currentRequest.code) })
         if let entry = currentEntry, entry.files.count > 1 {
             panelSectionTitle("\(entry.code) · 本片文件")
             ForEach(entry.files) { file in
                 panelRow(title: file.name,
                          subtitle: file.sizeText,
                          selected: file.id == currentRequest.file.id) {
-                    switchTo(PlaybackRequest(code: entry.code, file: file))
+                    switchTo(PlaybackRequest(code: entry.id, file: file))
                 }
             }
             panelSectionTitle("影片列表")
@@ -1161,9 +1161,9 @@ struct PlayerView: View {
         } else {
             ForEach(playlist) { entry in
                 panelRow(title: "\(entry.code)  \(entry.displayTitle)",
-                         selected: entry.code == currentRequest.code) {
+                         selected: entry.id == currentRequest.code) {
                     if let file = entry.preferredPlayableFile {
-                        switchTo(PlaybackRequest(code: entry.code, file: file))
+                        switchTo(PlaybackRequest(code: entry.id, file: file))
                     }
                 }
             }
@@ -1454,7 +1454,7 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func titleText(for request: PlaybackRequest,
                    store: LibraryStore) -> String {
         if let entry = store.entry(code: request.code) {
-            return "\(request.code)  \(entry.displayTitle)"
+            return "\(entry.code)  \(entry.displayTitle)"
         }
         return request.code
     }
@@ -2176,7 +2176,8 @@ final class PlayerEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             if stem.hasPrefix(videoStem + ".")
                 || stem.hasPrefix(videoStem + "_")
                 || stem.hasPrefix(videoStem + " ") { return 1 }
-            if stem.lowercased().contains(request.code.lowercased()) {
+            if let fileCode = request.file.code,
+               stem.lowercased().contains(fileCode.lowercased()) {
                 return 2
             }
             if stem.contains(videoStem) { return 3 }

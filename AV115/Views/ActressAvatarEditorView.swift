@@ -11,9 +11,9 @@ struct ActressAvatarEditTarget: Identifiable {
 /// 自定义头像编辑：从归类影片里选一部，编辑底图
 /// 必须是该影片的高清帧原图（已有高清帧封面直接用，
 /// 没有现截），绝不拿低清封面缩略图放大。方形框内
-/// 拖动/双指缩放截取，保存后效果与 JavDB 头像同规格。
-/// 排版按确认预览：选封面行 → 大方框截取 → 保存后
-/// 效果 → 蓝色保存钮；iPad/横屏宽窗左右分栏，
+/// 拖动/双指缩放截取，方框内即最终头像。
+/// 排版：选封面行 → 大方框截取 → 蓝色保存钮；
+/// iPad/横屏宽窗左右分栏，
 /// 手机竖屏上下排，全部复用 Noir 现有颜色/圆角/间距。
 struct ActressAvatarEditorView: View {
     @EnvironmentObject private var store: LibraryStore
@@ -34,7 +34,7 @@ struct ActressAvatarEditorView: View {
     @State private var showCategoryPrompt = false
 
     private var selectedEntry: LibraryEntry? {
-        target.entries.first { $0.code == selectedCode }
+        target.entries.first { $0.id == selectedCode }
             ?? target.entries.first
     }
 
@@ -53,12 +53,8 @@ struct ActressAvatarEditorView: View {
                                         geometry.size.width * 0.52,
                                         560))
                             }
-                            VStack(alignment: .leading,
-                                   spacing: 18) {
-                                finalPreview
-                                saveButton
-                            }
-                            .frame(width: 300)
+                            saveButton
+                                .frame(width: 300)
                         }
                     } else {
                         coverChoices
@@ -67,7 +63,6 @@ struct ActressAvatarEditorView: View {
                                 geometry.size.width
                                     - AppTheme.pagePadding * 2,
                                 520))
-                        finalPreview
                         saveButton
                     }
                     if let errorText {
@@ -84,7 +79,7 @@ struct ActressAvatarEditorView: View {
         .background(AppTheme.background.ignoresSafeArea())
         .task {
             if selectedCode == nil {
-                selectedCode = target.entries.first?.code
+                selectedCode = target.entries.first?.id
             }
             if sourceImage == nil, let entry = selectedEntry {
                 await loadFrame(entry)
@@ -145,12 +140,12 @@ struct ActressAvatarEditorView: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(target.entries) { entry in
                         Button {
-                            selectedCode = entry.code
+                            selectedCode = entry.id
                             Task { await loadFrame(entry) }
                         } label: {
                             VStack(spacing: 6) {
                                 CachedImageView(
-                                    code: entry.code,
+                                    code: entry.id,
                                     urlString: entry.posterURL,
                                     cacheKey: entry.posterCacheKey,
                                     mode: .fill,
@@ -166,8 +161,8 @@ struct ActressAvatarEditorView: View {
                                             cornerRadius: 12,
                                             style: .continuous)
                                             .stroke(
-                                                selectedEntry?.code
-                                                    == entry.code
+                                                selectedEntry?.id
+                                                    == entry.id
                                                     ? Color.accentColor
                                                     : Color.clear,
                                                 lineWidth: 3)
@@ -177,8 +172,8 @@ struct ActressAvatarEditorView: View {
                                         size: 12,
                                         weight: .medium))
                                     .foregroundStyle(
-                                        selectedEntry?.code
-                                            == entry.code
+                                        selectedEntry?.id
+                                            == entry.id
                                             ? Color.accentColor
                                             : Color.secondary)
                                     .lineLimit(1)
@@ -289,71 +284,6 @@ struct ActressAvatarEditorView: View {
             .scaleEffect(scale)
             .offset(offset)
             .allowsHitTesting(false)
-    }
-
-    private var finalPreview: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("保存后效果")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.primary)
-            HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 8) {
-                    ZStack {
-                        AppTheme.cardBackground
-                        if let sourceImage {
-                            let side: CGFloat = 150
-                            let aspect = sourceImage.size.height > 0
-                                ? sourceImage.size.width
-                                    / sourceImage.size.height : 1
-                            Image(uiImage: sourceImage)
-                                .resizable()
-                                .interpolation(.high)
-                                .frame(
-                                    width: side * max(1, aspect),
-                                    height: side * max(
-                                        1, 1 / max(aspect, 0.01)))
-                                .scaleEffect(scale)
-                                .offset(
-                                    x: offset.width * side
-                                        / max(cropSide, 1),
-                                    y: offset.height * side
-                                        / max(cropSide, 1))
-                        } else {
-                            Image(systemName: "person.crop.rectangle")
-                                .font(.title2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(width: 150, height: 150)
-                    .clipped()
-                    .cornerRadius(12)
-                    Text(target.name)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .frame(width: 150)
-                        .multilineTextAlignment(.center)
-                    Text("\(target.entries.count) 部")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("和 JavDB 头像一致")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text("同大小 · 同圆角\n铺满不留边 · 不拉伸\n无图标 · 无自定义标记")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(4)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.cardBackground,
-                            in: RoundedRectangle(
-                                cornerRadius: 18,
-                                style: .continuous))
-            }
-        }
     }
 
     private var saveButton: some View {

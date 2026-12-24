@@ -574,8 +574,8 @@ private struct ImportOptionsSheet: View {
                          { detectDuplicates = false })
                     ],
                     note: detectDuplicates
-                        ? "文件名去扩展名后前 7 位相同算同名，扫完先列出来勾选，未勾选的不导入。"
-                        : "全部文件直接导入、各自刮削，不合并同名。")
+                        ? "扫完列出同名组，查重位数可调（默认前 7 位）；勾中的合并为一个，没勾的单独导入，全部文件都导入。"
+                        : "全部文件直接导入，一个文件一个条目，各自刮削/截帧，同番号也不合并。")
                 Text("文件夹内字幕会一并导入并自动对应同名视频。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -640,61 +640,80 @@ private struct ImportOptionsSheet: View {
     }
 }
 
-/// 同名检测勾选页（预览图排版）：同名组列表
-/// 文件名/大小/勾选框默认未选，橙色汇总卡，
-/// 底部蓝色「按所选导入」。非同名文件不逐个列，
-/// 确认时与勾选的同名文件一起导入；未勾选的
-/// 不入库。取消/下滑关闭=整批取消无更改。
+/// 同名检测勾选页：勾选只决定合并，不决定导入。
+/// 同组勾中的文件合并为一个条目，没勾的每个文件
+/// 单独导入、单独刮削/截帧，全部文件都导入。
+/// 顶部可调查重位数（默认前 7 位，3...15，记住
+/// 选择），调完按已扫描批次即时重新分组，不重扫
+/// 网盘；勾选按文件保留，新组默认未勾。
+/// 每行显示真实已导入标记；底部汇总文件数/合并组/
+/// 单独导入/本批条目数对账，按钮「其余单独导入」。
+/// 取消/下滑关闭=整批取消无更改。
 private struct DuplicateImportSheet: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
     let review: DuplicateImportReview
     @State private var selectedKeys: Set<String> = []
+    @State private var prefixLength: Int
 
-    private var selectedCount: Int { selectedKeys.count }
-    private var importCount: Int {
-        review.nonDuplicateCount + selectedCount
+    init(review: DuplicateImportReview) {
+        self.review = review
+        _prefixLength = State(initialValue: review.prefixLength)
     }
-    private var skippedCount: Int {
-        review.duplicateCount - selectedCount
+
+    private var groups: [DuplicateImportGroup] {
+        LibraryStore.duplicateGroups(
+            videos: review.allVideos, length: prefixLength)
+    }
+    private var counts: DuplicateImportCounts {
+        store.duplicateImportCounts(
+            review: review, groups: groups,
+            selectedKeys: selectedKeys)
     }
     private var allDuplicateKeys: Set<String> {
-        Set(review.groups.flatMap {
-            $0.files.map { $0.dedupeKey }
-        })
+        Set(groups.flatMap { $0.files.map { $0.dedupeKey } })
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             summaryCard
-            List {
-                ForEach(review.groups) { group in
-                    Section {
-                        ForEach(group.files) { file in
-                            fileRow(file)
-                                .listRowBackground(
-                                    AppTheme.cardBackground)
-                                .listRowInsets(EdgeInsets(
-                                    top: 10, leading: 16,
-                                    bottom: 10, trailing: 16))
+            if groups.isEmpty {
+                EmptyStateView(
+                    systemImage: "checkmark.circle",
+                    title: "按前 \(prefixLength) 位没有同名",
+                    message: "调小位数可查得更宽；"
+                        + "直接点下方按钮，全部文件单独导入。")
+                    .frame(maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(groups) { group in
+                        Section {
+                            ForEach(group.files) { file in
+                                fileRow(file)
+                                    .listRowBackground(
+                                        AppTheme.cardBackground)
+                                    .listRowInsets(EdgeInsets(
+                                        top: 10, leading: 16,
+                                        bottom: 10, trailing: 16))
+                            }
+                        } header: {
+                            groupHeader(group)
                         }
-                    } header: {
-                        groupHeader(group)
                     }
                 }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .frame(maxWidth: 860)
+                .frame(maxWidth: .infinity)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
         }
         .background(AppTheme.background.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) { bottomBar }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("同名检测")
                     .font(.system(size: 28, weight: .bold))
@@ -708,24 +727,51 @@ private struct DuplicateImportSheet: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            Text("文件名去扩展名后前 7 位相同算同名。"
-                 + "勾选要导入的，未勾选的不入库；"
-                 + "非同名文件会全部一起导入。"
-                 + "同组勾选 2 个以上合并成一部，"
-                 + "详情里列全部文件。")
+            Text("勾选只决定合并：同组勾中的合并为一个条目，"
+                 + "没勾的单独导入、单独刮削。全部文件都导入，"
+                 + "不会跳过。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Text("按前几位查重")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                stepperButton(
+                    systemImage: "minus",
+                    enabled: prefixLength > 3) {
+                    setPrefixLength(prefixLength - 1)
+                }
+                Text("\(prefixLength) 位")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(minWidth: 52)
+                    .multilineTextAlignment(.center)
+                stepperButton(
+                    systemImage: "plus",
+                    enabled: prefixLength < 15) {
+                    setPrefixLength(prefixLength + 1)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(AppTheme.cardBackground,
+                        in: RoundedRectangle(
+                            cornerRadius: 14, style: .continuous))
             HStack(spacing: 16) {
-                Button("全选同名") {
+                Button("全选合并") {
                     selectedKeys = allDuplicateKeys
                 }
                 .font(.footnote.bold())
+                .disabled(groups.isEmpty)
                 Button("清空勾选") { selectedKeys = [] }
                     .font(.footnote.bold())
                     .disabled(selectedKeys.isEmpty)
                 Spacer()
+                Text("勾中合并 · 未勾单独")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.top, 4)
         }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 18)
@@ -733,17 +779,48 @@ private struct DuplicateImportSheet: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func stepperButton(
+        systemImage: String, enabled: Bool,
+        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(enabled
+                                 ? Color.accentColor
+                                 : Color.secondary.opacity(0.4))
+                .frame(width: 44, height: 44)
+                .background(AppTheme.fillBackground,
+                            in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle(scale: 0.95))
+        .disabled(!enabled)
+        .accessibilityLabel(systemImage == "minus"
+                            ? "减少查重位数" : "增加查重位数")
+    }
+
+    private func setPrefixLength(_ value: Int) {
+        prefixLength = min(max(value, 3), 15)
+        LibraryStore.duplicatePrefixLength = prefixLength
+        // 勾选按文件保留；调位后不在任何同名组里的
+        // 文件自动变单独导入，新组文件默认未勾。
+    }
+
     private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("共 \(review.totalCount) 个视频 · "
-                 + "同名 \(review.duplicateCount) 个"
-                 + "（\(review.groups.count) 组）· "
-                 + "非同名 \(review.nonDuplicateCount) 个")
+        let summary = counts
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("共 \(summary.totalFiles) 个文件 · "
+                 + "同名 \(summary.duplicateFiles) 个"
+                 + "（\(summary.duplicateGroups) 组）· "
+                 + "非同名 \(summary.totalFiles - summary.duplicateFiles) 个")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.primary)
-            Text("已选同名 \(selectedCount) 个，"
-                 + "将导入 \(importCount) 个，"
-                 + "跳过 \(skippedCount) 个")
+            Text("合并 \(summary.mergeGroups) 组，"
+                 + "其余单独导入 \(summary.separateFiles) 个，"
+                 + "本批共 \(summary.resultingEntries) 个条目"
+                 + (summary.alreadyImportedFiles > 0
+                    ? "（其中已在库 \(summary.alreadyImportedFiles) 个文件，不重复建）"
+                    : ""))
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
         }
@@ -761,9 +838,16 @@ private struct DuplicateImportSheet: View {
     private func groupHeader(
         _ group: DuplicateImportGroup) -> some View {
         let groupKeys = Set(group.files.map { $0.dedupeKey })
-        let allSelected = groupKeys.isSubset(of: selectedKeys)
+        let selectedInGroup = groupKeys
+            .intersection(selectedKeys).count
+        let allSelected = selectedInGroup == group.files.count
         return HStack {
-            Text("\(group.key) · \(group.files.count) 个同名")
+            Text("\(group.key) · \(group.files.count) 个同名"
+                 + (selectedInGroup >= 2
+                    ? " · 已勾 \(selectedInGroup) 个合并"
+                    : selectedInGroup == 1
+                        ? " · 已勾 1 个（再勾 1 个才合并）"
+                        : ""))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -781,6 +865,7 @@ private struct DuplicateImportSheet: View {
 
     private func fileRow(_ file: VideoFile) -> some View {
         let selected = selectedKeys.contains(file.dedupeKey)
+        let imported = store.isFileImported(file)
         let parentName = file.parentCID.flatMap {
             review.parentNames[$0]
         }
@@ -800,13 +885,28 @@ private struct DuplicateImportSheet: View {
                                      : Color.secondary)
                     .frame(width: 34, height: 44)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(file.name)
-                        .font(.system(size: 16))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 6) {
+                        Text(file.name)
+                            .font(.system(size: 16))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        if imported {
+                            Text("已导入")
+                                .font(.system(
+                                    size: 11, weight: .bold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Color.green.opacity(0.16),
+                                    in: Capsule())
+                                .fixedSize()
+                        }
+                    }
                     Text([file.sizeText,
-                          parentName.map { "在「\($0)」" }]
+                          parentName.map { "在「\($0)」" },
+                          selected ? "勾中：合并" : "未勾：单独导入"]
                         .compactMap { $0 }
                         .joined(separator: " · "))
                         .font(.system(size: 13))
@@ -819,24 +919,28 @@ private struct DuplicateImportSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(
-            "\(selected ? "已勾选" : "未勾选") \(file.name)")
+            "\(selected ? "已勾选合并" : "未勾选单独导入")"
+            + "\(imported ? "，已导入" : "") \(file.name)")
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 10) {
-            Text("将导入 \(importCount) 个"
-                 + "（非同名 \(review.nonDuplicateCount) + "
-                 + "已选同名 \(selectedCount)），"
-                 + "跳过 \(skippedCount) 个")
+        let summary = counts
+        return VStack(spacing: 10) {
+            Text("全部 \(summary.totalFiles) 个文件都导入："
+                 + "合并 \(summary.mergeGroups) 组，"
+                 + "其余单独导入 \(summary.separateFiles) 个，"
+                 + "本批共 \(summary.resultingEntries) 个条目")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button {
                 let keys = selectedKeys
+                let length = prefixLength
                 dismiss()
-                store.confirmDuplicateImport(selectedKeys: keys)
+                store.confirmDuplicateImport(
+                    selectedKeys: keys, prefixLength: length)
             } label: {
-                Text("按所选导入")
+                Text("其余单独导入")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 54)

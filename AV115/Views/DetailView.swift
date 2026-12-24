@@ -25,7 +25,7 @@ struct DetailView: View {
 
     init(entry: LibraryEntry) {
         self.entry = entry
-        _currentCode = State(initialValue: entry.code)
+        _currentCode = State(initialValue: entry.id)
     }
 
     /// 从 store 取最新条目（刮削/改匹配完成后详情自动刷新）。
@@ -82,7 +82,7 @@ struct DetailView: View {
             titleVisibility: .visible
         ) {
             Button("删除此影片", role: .destructive) {
-                store.deleteEntries(codes: [current.code])
+                store.deleteEntries(codes: [current.id])
                 dismiss()
             }
             Button("取消", role: .cancel) {}
@@ -100,7 +100,7 @@ struct DetailView: View {
         .playerCover(item: $playbackRequest, store: store)
         .fullScreenCover(isPresented: $showCoverPreview) {
             CoverPreviewView(
-                code: current.code,
+                code: current.id,
                 urlString: current.coverURL ?? current.posterURL,
                 cacheKey: current.coverURL != nil
                     ? current.mainCoverCacheKey
@@ -123,7 +123,7 @@ struct DetailView: View {
         return VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .top) {
                 CachedImageView(
-                    code: current.code,
+                    code: current.id,
                     urlString: current.coverURL ?? current.posterURL,
                     cacheKey: current.coverURL != nil
                         ? current.mainCoverCacheKey
@@ -268,9 +268,9 @@ struct DetailView: View {
                     Label("打开来源页面", systemImage: "safari")
                 }
             }
-            if store.progress(for: current.code) != nil {
+            if store.progress(for: current.id) != nil {
                 Button(role: .destructive) {
-                    store.clearProgress(code: current.code)
+                    store.clearProgress(code: current.id)
                 } label: {
                     Label("清除播放进度", systemImage: "trash")
                 }
@@ -384,7 +384,7 @@ struct DetailView: View {
     /// 白色大播放钮（深色下白底黑字，浅色下反色）+ 上次进度。
     @ViewBuilder
     private var playSection: some View {
-        let progress = store.progress(for: current.code)
+        let progress = store.progress(for: current.id)
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 let file = progress.flatMap { saved in
@@ -392,7 +392,7 @@ struct DetailView: View {
                 } ?? current.preferredPlayableFile
                 if let file {
                     playbackRequest = PlaybackRequest(
-                        code: current.code, file: file)
+                        code: current.id, file: file)
                 }
             } label: {
                 HStack(spacing: 10) {
@@ -427,7 +427,7 @@ struct DetailView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("清除进度") {
-                            store.clearProgress(code: current.code)
+                            store.clearProgress(code: current.id)
                         }
                         .font(.footnote)
                     }
@@ -673,7 +673,7 @@ struct DetailView: View {
 
     private func fileRow(_ file: VideoFile) -> some View {
         Button {
-            playbackRequest = PlaybackRequest(code: current.code, file: file)
+            playbackRequest = PlaybackRequest(code: current.id, file: file)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "play.circle.fill")
@@ -781,7 +781,7 @@ struct DetailView: View {
             } label: {
                 HStack(spacing: 12) {
                     CachedImageView(
-                        code: current.code,
+                        code: current.id,
                         urlString: current.coverURL ?? current.posterURL,
                         cacheKey: current.coverURL != nil
                             ? current.mainCoverCacheKey
@@ -870,7 +870,7 @@ struct DetailView: View {
         guard !isReadingPan115Cover else { return }
         isReadingPan115Cover = true
         pan115CoverMessage = nil
-        let code = current.code
+        let code = current.id
         Task {
             do {
                 let outcome = try await store.backfillPan115Thumbs(
@@ -893,7 +893,7 @@ struct DetailView: View {
             do {
                 pan115CoverMessage =
                     try await store.setPreferredPan115Cover(
-                        code: current.code, fileID: fileID)
+                        code: current.id, fileID: fileID)
             } catch {
                 coverErrorMessage = error.localizedDescription
             }
