@@ -257,7 +257,7 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     /// 首次播放探测到字幕轨后写入补标。旧缓存无此字段，
     /// Optional 兼容解码。
     var hasEmbeddedSubtitles: Bool? = nil
-    /// 用户手动选定/批量修改的主演女优（2.3.4 新增）。
+    /// 用户手动选定/批量修改的主演女优。
     /// 非 nil 时分类、搜索、详情主演统一以它为准（保存时
     /// 同时把该名字移到 metadata.actresses 第一位，旧逻辑
     /// 自动生效）；同步数据包与核对刮削不覆盖它。
@@ -265,10 +265,10 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     var manualLeadActress: String? = nil
     /// 手动主演最后修改时间（备份合并判断用）。旧缓存无此字段。
     var manualLeadActressUpdatedAt: Date? = nil
-    /// 多女主主演员是否已由用户选定/跳过确认（2.3.4 新增）：
+    /// 多女主主演员是否已由用户选定/跳过确认：
     /// true 后重新刮削不再重复弹窗。旧缓存无此字段。
     var leadActressConfirmed: Bool? = nil
-    /// 用户手动「演员归类」的目标演员（2.3.7 新增）：非 nil
+    /// 用户手动「演员归类」的目标演员：非 nil
     /// 时女优分类以它为准，条目从未归类/未识别与原本地
     /// 文件夹移出（归类时清 uncategorizedFolderID），重新
     /// 扫描/刮削不覆盖。与 manualLeadActress 分开：「只归类
@@ -319,7 +319,7 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     var isIdentified: Bool {
         // 手动演员归类过的视为已识别：从未归类/未识别移出，
         // 即使原是文件名兜底或刮削未达标、之后重刮失败，
-        // 归类不弹回（2.3.7）。
+        // 归类不弹回。
         if let category = manualCategoryActress?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !category.isEmpty {
@@ -327,7 +327,7 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
         }
         guard case .success = state, let metadata else { return false }
         if metadata.isFilenameFallback { return false }
-        // 2.3.4：刮到信息但女优识别不到的进未识别（未归类），
+        // 刮到信息但女优识别不到的进未识别（未归类），
         // 不算识别成功；用户手动定过主演的算已识别。
         return effectiveLeadActress != nil
     }
@@ -502,7 +502,7 @@ struct LibraryCache: Codable {
     var unmatchedSubtitles: [SubtitleFile]?
 }
 
-/// 双/多女主待选主演员（2.3.4）：刮削后排队弹窗，
+/// 双/多女主待选主演员：刮削后排队弹窗，
 /// 用户选定后按所选主演归类；跳过暂用第一位。
 struct LeadActressChoice: Identifiable, Equatable {
     var id: String { code }
@@ -511,13 +511,13 @@ struct LeadActressChoice: Identifiable, Equatable {
     var actresses: [String]
 }
 
-/// 网盘目录直属视频/字幕已导入计数（2.3.4 网盘标记用）。
+/// 网盘目录直属视频/字幕已导入计数。
 struct FolderImportCount: Equatable {
     var imported: Int
     var total: Int
 }
 
-/// 演员归类进行中状态（2.3.7）：多选页点「演员归类」后
+/// 演员归类进行中状态：多选页点「演员归类」后
 /// 切女优页选演员，勾选与来源页保留在各页本地状态里，
 /// 这里只记所选番号、来源标签与来源页令牌。取消回来源
 /// 标签勾选 intact；成功回来源页清勾选并弹提示。

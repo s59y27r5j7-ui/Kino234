@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 /// 设置被收进更多），改放媒体库页右上角图标钮。
 /// 未登录 115 也照常进主界面（本地片库/设置/备份可用），
 /// 登录入口在设置账号区与网盘空状态。深浅色跟随系统。
-/// 隐私与安全开关的 UserDefaults 键（2.3.7）：
+/// 隐私与安全开关的 UserDefaults 键：
 /// App 上锁默认关，四个操作验证默认开。
 enum PrivacyKeys {
     static let appLock = "privacy.appLockEnabled"
@@ -60,7 +60,7 @@ struct ContentView: View {
             Text(store.errorMessage ?? "")
         }
         // 双/多女主选主演员：队列逐个弹，选定按所选归类，
-        // 跳过暂用第一位且不再重复弹（2.3.4）。
+        // 跳过暂用第一位且不再重复弹。
         .sheet(item: Binding(
             get: { isLocked ? nil : store.pendingLeadChoices.first },
             set: { _ in }
@@ -142,7 +142,7 @@ struct ContentView: View {
     }
 }
 
-/// App 上锁页（2.3.7）：只在冷启动（划掉后台重开）
+/// App 上锁页：只在冷启动（划掉后台重开）
 /// 出现，内容完全不渲染；面容/锁屏密码验证通过才进。
 /// 跟随系统深浅色。出现后自动弹一次验证（等开屏动画
 /// 过去），失败停在本页可点「解锁」重试，系统弹窗自带
@@ -629,7 +629,7 @@ struct SettingsView: View {
     @AppStorage("scrapeSource") private var scrapeSource = "apiFirst"
     @AppStorage("followDeviceOrientationV2")
     private var followDeviceOrientation = true
-    /// 隐私与安全五开关（2.3.7）：App 上锁默认关，
+    /// 隐私与安全五开关：App 上锁默认关，
     /// 四个操作验证默认开。改任一开关先过面容/锁屏
     /// 密码验证，取消/失败开关原样不动。
     @AppStorage(PrivacyKeys.appLock)
@@ -699,7 +699,7 @@ struct SettingsView: View {
     }
 
     /// 该操作是否要过验证：看「隐私与安全」对应开关
-    /// （2.3.7 四个操作各一开关，默认开）。退出 JavDB
+    /// 。退出 JavDB
     /// 不在保护范围，只二次确认。
     private func verificationEnabled(
         for action: PendingConfirm) -> Bool {
@@ -1175,7 +1175,7 @@ struct SettingsView: View {
         }
     }
 
-    /// 隐私与安全（2.3.7）：复用设置页分组卡/行/图标
+    /// 隐私与安全：复用设置页分组卡/行/图标
     /// 组件，图标与对应操作行同符号同颜色，不出现第二
     /// 种类型。五开关独立，改开关先验证（见
     /// requestToggleChange）。
@@ -1330,7 +1330,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.3.8" }
+    static var versionText: String { "v2.3.9" }
 }
 
 // MARK: - 设置行组件
@@ -1480,7 +1480,7 @@ struct SourceToggleView: View {
 }
 
 
-/// 双/多女主选主演员弹窗（2.3.4）：逐个排队，
+/// 双/多女主选主演员弹窗：逐个排队，
 /// 选谁就按谁归类；跳过暂用第一位，不再重复弹。
 struct LeadActressChoiceView: View {
     @EnvironmentObject private var store: LibraryStore

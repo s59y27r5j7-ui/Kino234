@@ -2952,7 +2952,7 @@ struct PlayerCoverModifier: ViewModifier {
                 guard let playback = request, container == nil
                 else { return }
                 // 未登录 115 点播放：不进播放器报错，
-                // 弹提示引导登录（2.3.6）。
+                // 弹提示引导登录。
                 if store.isLoggedIn {
                     present(playback)
                 } else {

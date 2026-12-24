@@ -268,7 +268,7 @@ struct BrowserView: View {
                         .font(.system(size: 17))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    // 已导入标记（2.3.4）：视频/字幕成功进
+                    // 已导入标记：视频/字幕成功进
                     // 媒体库或未识别才标；文件夹全导入标
                     // 已导入、部分标部分导入 x/y，未成功不标。
                     if let badge = store.importBadge(for: item) {
@@ -474,7 +474,7 @@ struct BrowserView: View {
     }
 
     private func load(retryOnCancel: Bool = true) async {
-        // 未登录不发 115 请求，空状态引导登录（2.3.6）。
+        // 未登录不发 115 请求，空状态引导登录。
         guard store.isLoggedIn else {
             isLoading = false
             return

@@ -32,7 +32,7 @@ extension LibraryStore {
             magic: KinoBackupManifest.magicValue,
             formatVersion: KinoBackupManifest.currentFormatVersion,
             exportedAt: Date(),
-            appVersion: "2.3.8",
+            appVersion: "2.3.9",
             entries: entries,
             unrecognizedFiles: unrecognizedFiles,
             uncategorizedFolders: uncategorizedFolders,
@@ -341,7 +341,7 @@ extension LibraryStore {
                 metadata.actresses = actresses
                 entries[index].metadata = metadata
             }
-            // 手动演员归类（2.3.7）：本地有则保留，本地
+            // 手动演员归类：本地有则保留，本地
             // 没有才采用备份的；采用后移出未归类文件夹，
             // 与归类真同步一致。导出走整条目 Codable，
             // 新字段自动进备份包，旧包无此字段兼容解码。

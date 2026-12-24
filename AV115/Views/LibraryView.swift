@@ -373,7 +373,7 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, AppTheme.pagePadding)
             } else {
-                // 标签大胶囊（2.3.7 用户选定 A）：MKV/ISO
+                // 标签大胶囊：MKV/ISO
                 // 置顶 + 类型标签，竖屏 3 列等大，名字数量
                 // 全显示；首页共 24 个，全部在「类型分类」页。
                 TagCapsuleGrid(
@@ -468,7 +468,7 @@ struct PosterCell: View, Equatable {
 
 // MARK: - 分类列表 / 网格
 
-/// 全部标签页（2.3.7 用户选定 A，2.3.8 修正对比度）：
+/// 全部标签页：
 /// MKV/ISO 置顶 + 全部类型标签，胶囊等大网格，名字
 /// 数量全显示。底板纯色跟随系统深浅色（深色纯黑、
 /// 浅色纯白），标签纯色实底与底板拉开对比，全页
@@ -496,7 +496,7 @@ struct TagListView: View {
         }
         // 底板用纯白/纯黑（systemBackground），不用分组灰：
         // 浅色类型胶囊是 systemGray6 浅灰，压在分组灰底上
-        // 会同色隐形（2.3.7 首页白底白胶囊同理）。白底 +
+        // 会同色隐形。白底 +
         // 浅灰胶囊、黑底 + 深灰胶囊，两处边界都清楚。
         .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -582,7 +582,7 @@ struct TagCapsuleGrid: View {
                 : Color(red: 0.54, green: 0.27, blue: 0.67)
         case .genre:
             // 浅色浅灰实底：首页与标签页底板都是纯白，
-            // 白胶囊会隐形只剩文字飘着（2.3.7 实测）。
+            // 白胶囊会隐形只剩文字飘着。
             background = dark
                 ? Color(red: 0.17, green: 0.17, blue: 0.18)
                 : Color(uiColor: .systemGray6)
@@ -1009,7 +1009,7 @@ struct EntryGridView: View {
             .hitRect()
     }
 
-    /// 多选底部栏（2.3.8 用户选定 C）：形状与底部
+    /// 多选底部栏：形状与底部
     /// 标签栏一致的悬浮大圆角面板（圆角 30、材质底、
     /// 细描边、阴影、左右边距），浮在标签栏上方；
     /// 上行全选/已选数量/取消，下行三个等宽胶囊按钮

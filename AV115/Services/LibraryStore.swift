@@ -70,7 +70,7 @@ final class LibraryStore: ObservableObject {
     @Published var unmatchedSubtitles: [SubtitleFile] = [] {
         didSet { importedMarkVersion += 1 }
     }
-    /// 多女主待选主演员队列（2.3.4）：刮削到双/多女主时
+    /// 多女主待选主演员队列：刮削到双/多女主时
     /// 逐个排队弹窗，用户选定或跳过后出队。
     @Published var pendingLeadChoices: [LeadActressChoice] = []
     /// 网盘各目录直属视频/字幕的已导入计数（浏览时算出，
@@ -138,7 +138,7 @@ final class LibraryStore: ObservableObject {
         return byCode[code]
     }
 
-    // MARK: - 网盘「已导入」标记（2.3.4）
+    // MARK: - 网盘「已导入」标记
 
     /// 已导入文件键集合（缓存）：凡进入媒体库条目（含未识别/
     /// 未归类条目）或未识别文件列表的视频、挂载/未匹配字幕
@@ -252,7 +252,7 @@ final class LibraryStore: ObservableObject {
         return isDriveItemImported(item) ? ("已导入", false) : nil
     }
 
-    // MARK: - 主演女优（手动选定/批量修改，2.3.4）
+    // MARK: - 主演女优（手动选定/批量修改）
 
     /// 把某条目的主演定为 name：写手动主演标记，并把名字
     /// 移到 metadata.actresses 第一位，女优分类/搜索/详情
@@ -301,7 +301,7 @@ final class LibraryStore: ObservableObject {
         return true
     }
 
-    // MARK: - 演员归类（2.3.7，取代批量改主演）
+    // MARK: - 演员归类
 
     /// 开始演员归类：记下所选与来源，切到女优标签选演员。
     /// 来源页勾选状态保留在该页本地，取消回来原样。
@@ -395,7 +395,7 @@ final class LibraryStore: ObservableObject {
         return changed
     }
 
-    /// 格式分组（标签页置顶 MKV / ISO，2.3.7）：只认
+    /// 格式分组（标签页置顶 MKV / ISO）：只认
     /// 这两种扩展名（大小写不敏感），按可见条目任一
     /// 文件命中计数，与类型分组同一口径。恒返回两组
     /// （数量可为 0），顺序 MKV 在前、ISO 在后。
@@ -470,7 +470,7 @@ final class LibraryStore: ObservableObject {
     @Published var progressText: String = ""
     @Published var errorMessage: String?
     @Published var selectedTab: Int = 0
-    /// 演员归类进行中（2.3.7）：非 nil 时女优页进入
+    /// 演员归类进行中：非 nil 时女优页进入
     /// 选演员模式（横幅+点演员不跳转）。
     @Published var pendingClassification: PendingClassification?
     /// 演员归类完成通知，来源多选页凭令牌认领后清除。
@@ -2839,7 +2839,7 @@ final class LibraryStore: ObservableObject {
         return finalCode
     }
 
-    /// 手动匹配页填写的第一位女优即手动主演（2.3.4）：
+    /// 手动匹配页填写的第一位女优即手动主演：
     /// 同步/核对刮削不覆盖；清空则解除手动主演。
     private func applyManualLeadFromEdit(code: String,
                                          actresses: [String]) {
