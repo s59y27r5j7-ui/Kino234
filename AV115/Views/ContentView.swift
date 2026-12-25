@@ -286,12 +286,10 @@ private struct TabReselectInstaller: UIViewControllerRepresentable {
             startPatrol()
         }
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if view.window != nil {
-                scheduleInstall()
-                startPatrol()
-            }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            scheduleInstall()
+            startPatrol()
         }
 
         deinit {
