@@ -851,9 +851,6 @@ struct SettingsView: View {
     @State private var cacheRefreshTick = 0
     /// 封面缓存占用（后台统计后回填，不在 body 里扫目录）。
     @State private var coverUsage: (bytes: Int64, count: Int) = (0, 0)
-    /// 批量截高清帧二次提醒（未归类首页按钮已搬到
-    /// 设置影片库卡，确认后才跑）。
-    @State private var showBatchFrameConfirm = false
     @State private var exportedBackupURL: URL?
     @State private var showBackupShare = false
     @State private var showBackupImporter = false
@@ -1275,11 +1272,14 @@ struct SettingsView: View {
         }
     }
 
-    /// 批量截高清帧入口（原未归类首页按钮搬来）：
-    /// 点开先二次提醒，确认才处理未归类全部影片。
+    /// 批量截高清帧入口：点后跳到未归类页手动勾选
+    /// 要截的（全部/未分组/各文件夹/逐部），选好在
+    /// 选择页二次提醒确认才跑，不再直接全量执行。
+    /// 运行中行变进度态并禁用，进度/取消/汇总在
+    /// 下方批量条与未归类页顶部同步显示。
     private var batchFrameRow: some View {
         Button {
-            showBatchFrameConfirm = true
+            store.requestBatchFrameSelection()
         } label: {
             HStack(spacing: 12) {
                 SettingsIcon(
@@ -1291,7 +1291,7 @@ struct SettingsView: View {
                          : "批量截高清帧封面")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color.accentColor)
-                    Text("未归类全部影片")
+                    Text("到未归类手动选择要截取的")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -1311,18 +1311,6 @@ struct SettingsView: View {
         .buttonStyle(PressScaleButtonStyle(scale: 0.99))
         .disabled(store.isBatchFrameCoverRunning)
         .opacity(store.isBatchFrameCoverRunning ? 0.6 : 1)
-        .confirmationDialog(
-            "批量截高清帧封面？",
-            isPresented: $showBatchFrameConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("开始截取") {
-                store.startBatchFrameCovers()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将处理未归类全部影片，已有封面也会重新截并覆盖，失败保留旧封面。可能耗时较长。")
-        }
     }
 
     /// 备份：导出全部封面+视频信息为 .kinobackup 存
@@ -1608,7 +1596,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.5.1" }
+    static var versionText: String { "v2.5.2" }
 }
 
 // MARK: - 设置行组件

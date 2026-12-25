@@ -107,11 +107,16 @@ struct PageTopBar<Trailing: View>: View {
                     .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if let subtitle {
+                    // 部数/副文案保全不截断：窄屏先截标题，
+                    // 「· 191 部」完整露出不被右侧按键挤掉。
                     Text("· \(subtitle)")
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
             }
             .chromeTextShadow()
@@ -463,8 +468,9 @@ struct GlassSegmentedControl<T: Hashable>: View {
     @Binding var selection: T
     /// Dock 样式点选模式（女优/女演员）：轨道加高到
     /// Dock 比例（64）、每格图标在上文字在下、选中
-    /// 气泡内嵌带亮边；只点选切换，无长按、无手指
-    /// 滑动、无透镜，点选后气泡移动动画保留。
+    /// 气泡内嵌无描边（里边白边已去掉，只深色气泡）；
+    /// 只点选切换，无长按、无手指滑动、无透镜，
+    /// 点选后气泡移动动画保留。
     /// 登录页不传此参数，保持原拖动透镜行为不变。
     var tapOnlyDockStyle: Bool = false
     /// tapOnlyDockStyle 时每格图标（与 options 同序）。
@@ -508,9 +514,9 @@ struct GlassSegmentedControl<T: Hashable>: View {
     }
 
     /// Dock 栏复刻（点选版）：透明液态玻璃轨道高 64，
-    /// 选中气泡内嵌轨道（四边留 4）、圆角方块带亮边、
-    /// 图标文字蓝色；未选中透明底。每格是普通按钮，
-    /// 只响应点按，不挂拖动/长按手势。
+    /// 选中气泡内嵌轨道（四边留 4）、圆角方块无描边
+    /// （里边白边去掉）、图标文字蓝色；未选中透明底。
+    /// 每格是普通按钮，只响应点按，不挂拖动/长按手势。
     private var dockTapOnlyBody: some View {
         GeometryReader { geometry in
             let count = max(options.count, 1)
@@ -520,22 +526,11 @@ struct GlassSegmentedControl<T: Hashable>: View {
                     .fill(Color.clear)
                     .frame(height: 64)
                     .liquidGlass(in: Capsule())
+                // 选中气泡无描边：里边白边去掉，只留
+                // 深色半透明内嵌气泡 + 轻阴影分层。
                 RoundedRectangle(cornerRadius: 28,
                                  style: .continuous)
                     .fill(bubbleFill(expanded: false))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 28,
-                                         style: .continuous)
-                            .stroke(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.85),
-                                        Color.white.opacity(0.18),
-                                        Color.white.opacity(0.45)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing),
-                                lineWidth: 1)
-                    }
                     .shadow(
                         color: .black.opacity(
                             colorScheme == .dark ? 0.35 : 0.12),

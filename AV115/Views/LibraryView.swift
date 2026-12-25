@@ -735,6 +735,19 @@ struct EntryGridView: View {
         !store.isScanning && !store.isScraping
     }
 
+    /// 顶部留白（都显示全、别覆盖）：文件夹页 190 =
+    /// 状态栏~54 + 顶栏 60 + 批量钮 52 + 顶栏下间距
+    /// 12 + 空隙 12，初始子文件夹行/第一排封面完整
+    /// 露在批量按钮下面；批量进度行展开时再 +52，
+    /// 进度文字不压第一排。普通网格页 126。
+    /// 底部普通 132（最后一排完整在 Dock 上方）、
+    /// 多选 260（再让出多选栏，多选时同样不覆盖）。
+    private var folderTopPadding: CGFloat {
+        guard case .inFolder = moveMode else { return 126 }
+        return store.batchFrameCoverProgressText == nil
+            ? 190 : 242
+    }
+
     var body: some View {
         let displayed = displayedEntries
         return ZStack(alignment: .top) {
@@ -744,10 +757,10 @@ struct EntryGridView: View {
             // 钮)再留空隙。此前靠 safeAreaInset 透明间隔，
             // 与 ignoresSafeArea 叠加后失效，整页上窜进
             // 状态栏底下。改内容自身显式 padding：文件夹
-            // 页 190（状态栏~54+顶栏60+批量钮52+空隙），
-            // 普通网格页 126（状态栏+顶栏+空隙）；底部
+            // 页 190（状态栏~54+顶栏60+批量钮52+空隙，
+            // 批量进度展开 242），普通网格页 126；底部
             // 132 保证滚到底最后一排完整露在 Dock 上面，
-            // 多选时 248 再让出多选栏。往上滚时封面仍可
+            // 多选时 260 再让出多选栏。往上滚时封面仍可
             // 从液态玻璃按键/Dock 底下透过。
             VStack(alignment: .leading, spacing: 0) {
             if case .inFolder(let folderID) = moveMode {
@@ -802,11 +815,8 @@ struct EntryGridView: View {
                 .padding(.top, 16)
             }
             }
-            .padding(.top, { () -> CGFloat in
-                if case .inFolder = moveMode { return 190 }
-                return 126
-            }())
-            .padding(.bottom, isSelecting ? 248 : 132)
+            .padding(.top, folderTopPadding)
+            .padding(.bottom, isSelecting ? 260 : 132)
             }
             .fullBleedScroll()
         }
@@ -827,6 +837,19 @@ struct EntryGridView: View {
                         kind: .normal, compact: false))
                 } else {
                     HStack(spacing: 8) {
+                        // 新建文件夹只留小图标圆钮，排在
+                        // 选择左边、与选择/排序同一排；
+                        // 下方大条已去掉，封面整体上移。
+                        if case .inFolder = moveMode {
+                            GlassCircleButton(
+                                systemImage:
+                                    "folder.badge.plus",
+                                tint: AppTheme.accent) {
+                                subfolderName = ""
+                                showCreateSubfolder = true
+                            }
+                            .accessibilityLabel("新建文件夹")
+                        }
                         Button("选择") {
                             withAnimation(AppAnimation.standard) {
                                 isSelecting = true
@@ -973,21 +996,9 @@ struct EntryGridView: View {
     private func subfoldersSection(parentID: String) -> some View {
         let children = store.childUncategorizedFolders(of: parentID)
         VStack(alignment: .leading, spacing: 12) {
-            // “子文件夹”文字标签去掉；新建文件夹与上方
-            // 批量截高清帧封面一样大：同满宽、同高
-            // （标签 minHeight 28 + 胶囊内边距 = 52）、
-            // 同圆角、同左右边距，液态玻璃样式。
-            Button {
-                subfolderName = ""
-                showCreateSubfolder = true
-            } label: {
-                Label("新建文件夹",
-                      systemImage: "folder.badge.plus")
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 28)
-            }
-            .buttonStyle(GlassCapsuleButtonStyle(
-                kind: .normal, compact: false))
+            // 新建文件夹大条已去掉（小图标在顶栏选择
+            // 左边）；这里只列子文件夹行，在批量按钮
+            // 下、封面网格上，可进入/长按重命名删除。
             if !children.isEmpty {
                 VStack(spacing: 8) {
                     ForEach(children) { folder in
@@ -1357,6 +1368,323 @@ struct BatchFrameCoverBar: View {
     }
 }
 
+/// 批量截高清帧手动选择页（设置入口跳未归类后弹出）：
+/// 行依次全部未归类 / 未分组（不在文件夹里）/ 各顶层
+/// 文件夹（含子文件夹影片）；勾选框整组勾/取消，点
+/// 行尾 › 进里面逐部勾选，返回保留已选。选择存条目
+/// id 集合天然去重（全部+分组+逐部重叠只算一次）。
+/// 底下开始按钮显示已选部数，点开始二次提醒确认
+/// 才跑；取消退出回未归类正常页。
+struct BatchFrameSelectionView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedIDs: Set<String> = []
+    @State private var showConfirm = false
+
+    struct Group: Identifiable {
+        let id: String
+        let title: String
+        let entries: [LibraryEntry]
+    }
+
+    /// 全部未归类 = 未分组 + 各文件夹内全部条目
+    /// （与未归类计数/原全量批量范围同一口径）。
+    private var allEntries: [LibraryEntry] {
+        store.entries.filter {
+            !$0.isIdentified || $0.uncategorizedFolderID != nil
+        }
+    }
+
+    private var groups: [Group] {
+        var result = [
+            Group(id: "all", title: "全部未归类",
+                  entries: allEntries),
+            Group(id: "ungrouped",
+                  title: "未分组（不在文件夹里）",
+                  entries: store.uncategorizedUngroupedEntries)
+        ]
+        for folder in store.rootUncategorizedFolders {
+            let subtree = store
+                .uncategorizedFolderSubtreeIDs(folder.id)
+            result.append(Group(
+                id: folder.id, title: folder.name,
+                entries: store.entries.filter {
+                    guard let id = $0.uncategorizedFolderID
+                    else { return false }
+                    return subtree.contains(id)
+                }))
+        }
+        return result
+    }
+
+    private var allSelected: Bool {
+        !allEntries.isEmpty
+            && selectedIDs.count >= allEntries.count
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(groups) { group in
+                        groupRow(group)
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.top, 16)
+                .padding(.bottom, 24)
+            }
+            .background(AppTheme.background.ignoresSafeArea())
+            .navigationTitle("选择要批量截取的")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(allSelected ? "取消全选" : "全选") {
+                        selectedIDs = allSelected
+                            ? []
+                            : Set(allEntries.map { $0.id })
+                    }
+                    .disabled(allEntries.isEmpty)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    showConfirm = true
+                } label: {
+                    Text("开始截取（已选 \(selectedIDs.count) 部）")
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 28)
+                }
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .primary, compact: false))
+                .disabled(selectedIDs.isEmpty
+                          || store.isBatchFrameCoverRunning)
+                .opacity(selectedIDs.isEmpty ? 0.5 : 1)
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.vertical, 12)
+                .background(.ultraThinMaterial)
+            }
+            .confirmationDialog(
+                "批量截高清帧封面？",
+                isPresented: $showConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("开始截取") {
+                    let ids = selectedIDs
+                    dismiss()
+                    store.startBatchFrameCovers(entryIDs: ids)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将处理已选 \(selectedIDs.count) 部，"
+                     + "已有封面也会重新截并覆盖，失败保留"
+                     + "旧封面。可能耗时较长。")
+            }
+        }
+        .immersiveStatusBar()
+    }
+
+    private func groupRow(_ group: Group) -> some View {
+        let ids = Set(group.entries.map { $0.id })
+        let selectedCount = ids.intersection(selectedIDs).count
+        let fullySelected = !ids.isEmpty
+            && selectedCount == ids.count
+        let isEmpty = group.entries.isEmpty
+        return HStack(spacing: 12) {
+            Button {
+                if fullySelected {
+                    selectedIDs.subtract(ids)
+                } else {
+                    selectedIDs.formUnion(ids)
+                }
+            } label: {
+                // 全选实心勾、部分选半选标记、未选空框。
+                ZStack {
+                    Circle()
+                        .fill(fullySelected || selectedCount > 0
+                              ? AppTheme.accent
+                              : Color.clear)
+                        .overlay {
+                            Circle().stroke(
+                                fullySelected || selectedCount > 0
+                                    ? AppTheme.accent
+                                    : Color.secondary.opacity(0.6),
+                                lineWidth: 2)
+                        }
+                        .frame(width: 28, height: 28)
+                    if fullySelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14,
+                                          weight: .bold))
+                            .foregroundStyle(.white)
+                    } else if selectedCount > 0 {
+                        Image(systemName: "minus")
+                            .font(.system(size: 14,
+                                          weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .disabled(isEmpty)
+            .accessibilityLabel(
+                fullySelected
+                    ? "取消勾选\(group.title)"
+                    : "勾选\(group.title)全部")
+            NavigationLink {
+                BatchFrameEntryPickerView(
+                    title: group.title,
+                    entries: group.entries,
+                    selectedIDs: $selectedIDs)
+            } label: {
+                HStack(spacing: 8) {
+                    Text(group.title)
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(selectedCount > 0
+                         ? "已选 \(selectedCount)/\(group.entries.count) 部"
+                         : "\(group.entries.count) 部")
+                        .font(.system(size: 14))
+                        .foregroundStyle(
+                            selectedCount > 0
+                                ? AppTheme.accent : .secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+            .disabled(isEmpty)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.cardBackground,
+                    in: RoundedRectangle(
+                        cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20,
+                             style: .continuous)
+                .stroke(fullySelected || selectedCount > 0
+                        ? AppTheme.accent.opacity(0.7)
+                        : AppTheme.separator.opacity(0.4),
+                        lineWidth: fullySelected
+                            || selectedCount > 0 ? 1.5 : 0.5)
+        }
+        // 未分组 0 部（或空文件夹）整行灰色不可选。
+        .opacity(isEmpty ? 0.45 : 1)
+    }
+}
+
+/// 逐部勾选页：封面缩略 + 番号/标题 + 勾选框，
+/// 与选择页共用同一 id 集合，返回保留已选。
+private struct BatchFrameEntryPickerView: View {
+    @EnvironmentObject private var store: LibraryStore
+    let title: String
+    let entries: [LibraryEntry]
+    @Binding var selectedIDs: Set<String>
+
+    private var groupIDs: Set<String> {
+        Set(entries.map { $0.id })
+    }
+    private var allSelected: Bool {
+        !entries.isEmpty
+            && groupIDs.isSubset(of: selectedIDs)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(entries) { entry in
+                    entryRow(entry)
+                    Divider()
+                        .padding(.leading, 76)
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(allSelected ? "取消全选" : "全选本组") {
+                    if allSelected {
+                        selectedIDs.subtract(groupIDs)
+                    } else {
+                        selectedIDs.formUnion(groupIDs)
+                    }
+                }
+                .disabled(entries.isEmpty)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Text("本组已选 "
+                 + "\(groupIDs.intersection(selectedIDs).count)"
+                 + "/\(entries.count) 部，返回后点开始截取")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial)
+        }
+    }
+
+    private func entryRow(_ entry: LibraryEntry) -> some View {
+        let selected = selectedIDs.contains(entry.id)
+        return Button {
+            if selected {
+                selectedIDs.remove(entry.id)
+            } else {
+                selectedIDs.insert(entry.id)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                CachedImageView(
+                    code: entry.code,
+                    urlString: entry.posterURL,
+                    cacheKey: entry.posterCacheKey,
+                    mode: .fill,
+                    cropRightHalf:
+                        entry.posterNeedsRightHalfCrop,
+                    maxPixelDimension: 160,
+                    revision: store.coverRevision)
+                    .frame(width: 44, height: 66)
+                    .clipped()
+                    .cornerRadius(6)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.code)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(entry.displayTitle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                GlassCheckbox(isOn: selected, size: 26)
+            }
+            .padding(.horizontal, AppTheme.pagePadding)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+        .accessibilityLabel(
+            selected ? "取消勾选\(entry.code)"
+                     : "勾选\(entry.code)")
+    }
+}
+
 /// 未归类页（底部第二标签）：未识别影片（文件名兜底/
 /// 未刮削/刮削失败）批量导入后自动都在这里；可新建
 /// 本地文件夹把影片批量移动进去归类（识别影片列表里
@@ -1372,6 +1700,8 @@ struct UncategorizedView: View {
     @State private var folderMessage: String?
     @State private var subfolderParent: UncategorizedFolder?
     @State private var subfolderName = ""
+    /// 设置入口跳来的批量截帧手动选择页呈现开关。
+    @State private var showBatchSelection = false
 
     var body: some View {
         let ungrouped = store.uncategorizedUngroupedEntries
@@ -1381,8 +1711,9 @@ struct UncategorizedView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     // 上边只留新建文件夹满宽一条；批量截
-                    // 高清帧已搬到设置（二次提醒后跑），
-                    // 文件夹内页的批量按钮留原地不变。
+                    // 高清帧入口在设置，点后跳本页手动
+                    // 勾选再二次提醒跑；文件夹内页的批量
+                    // 按钮留原地全文件夹跑不变。
                     Button {
                         newFolderName = ""
                         showCreateFolder = true
@@ -1394,6 +1725,13 @@ struct UncategorizedView: View {
                     .buttonStyle(GlassCapsuleButtonStyle(
                         kind: .normal, compact: false))
                     .padding(.horizontal, AppTheme.pagePadding)
+                    // 手动选择批量截帧的进度/取消/汇总
+                    // 显示在本页顶部（设置页同一行也显示）。
+                    if store.batchFrameCoverProgressText != nil {
+                        BatchFrameCoverBar(showsButton: false)
+                            .padding(.horizontal,
+                                     AppTheme.pagePadding)
+                    }
                     if folders.isEmpty && ungrouped.isEmpty {
                         EmptyStateView(
                             systemImage: "tray",
@@ -1417,6 +1755,21 @@ struct UncategorizedView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .immersiveStatusBar()
+        // 设置点批量截帧：切到本页后弹出手动选择页；
+        // 呈现即清请求标记，切标签回来不重复弹。
+        .onChange(of: store.batchFrameSelectionPending) {
+            pending in
+            if pending { presentBatchSelection() }
+        }
+        .onAppear {
+            if store.batchFrameSelectionPending {
+                presentBatchSelection()
+            }
+        }
+        .fullScreenCover(isPresented: $showBatchSelection) {
+            BatchFrameSelectionView()
+                .environmentObject(store)
+        }
         .alert("新建文件夹", isPresented: $showCreateFolder) {
             TextField("文件夹名字", text: $newFolderName)
             Button("新建") {
@@ -1486,6 +1839,15 @@ struct UncategorizedView: View {
             Button("好", role: .cancel) { folderMessage = nil }
         } message: {
             Text(folderMessage ?? "")
+        }
+    }
+
+    private func presentBatchSelection() {
+        store.batchFrameSelectionPending = false
+        // 等切标签动画过去再全屏呈现，避免呈现冲突被吞。
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 0.35) {
+            showBatchSelection = true
         }
     }
 
@@ -2134,38 +2496,20 @@ struct ActressGridView: View {
         if store.isScraping, !store.progressText.isEmpty {
             inset += 56
         }
-        if showSearch { inset += 62 }
+        // 搜索不再占第二行：双击后切换条原地变搜索框，
+        // 网格只轻微下移 14 让位，不被搜索胶囊压住。
+        if showSearch { inset += 14 }
         return inset
     }
 
-    /// 女优 | 女演员照 Dock 栏：轨道高 64、图标在上
-    /// 文字在下、选中气泡内嵌带亮边，只点选切换
-    /// （无长按/滑动/透镜）；搜索圆钮在右与轨道
-    /// 同行居中对齐。iPad 轨道限宽 720，搜索靠右。
+    /// 女优 | 女演员照 Dock 栏满宽轨道（无搜索圆钮）：
+    /// 单击切换，双击任一格切换条原地动画变成搜索框
+    /// （搜双击的那一类），再双击搜索胶囊缩回。
     private var categoryPicker: some View {
-        HStack(alignment: .center, spacing: 12) {
-            GlassSegmentedControl(
-                options: ActressProfileCategory.allCases.map {
-                    (value: $0, title: $0.title)
-                },
-                selection: $selectedCategory,
-                tapOnlyDockStyle: true,
-                icons: ["person.fill", "person.2.fill"])
-            .frame(maxWidth: 720)
-            // 轨道优先占宽，Spacer 只吃 iPad 限宽外的余量，
-            // 手机上轨道填满到搜索钮左边不被 Spacer 挤半。
-            .layoutPriority(1)
-            Spacer(minLength: 0)
-            GlassCircleButton(systemImage: showSearch
-                              ? "xmark" : "magnifyingglass",
-                              isSelected: showSearch) {
-                withAnimation(AppAnimation.fade) {
-                    showSearch.toggle()
-                    if !showSearch { searchText = "" }
-                }
-            }
-            .accessibilityLabel(showSearch ? "关闭搜索" : "搜索演员")
-        }
+        ActressCategorySearchBar(
+            selection: $selectedCategory,
+            isSearching: $showSearch,
+            searchText: $searchText)
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
     }
@@ -2261,10 +2605,6 @@ struct ActressGridView: View {
                 }
                 .padding(.horizontal, AppTheme.pagePadding)
                 .padding(.top, 10)
-            }
-            if showSearch {
-                searchField
-                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
             }
         }
@@ -2509,28 +2849,183 @@ struct ActressGridView: View {
         .hitRect()
     }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
+}
+
+/// 女优/女演员 Dock 式满宽切换条 + 双击原地变搜索：
+/// 常态无搜索钮、选中气泡无描边只深色内嵌；单击
+/// 切换（simultaneousGesture 单击立即生效，不等双击
+/// 判定、无延迟），双击任一格切到该类并把同一条
+/// 胶囊动画变成搜索框（同位置同高 64，图标文字淡出
+/// 上移，放大镜+占位滑入并自动聚焦，右侧清除 ×）；
+/// 再双击搜索胶囊（放大镜/空白区）动画缩回切换条
+/// 并清搜索。过滤仍走 ActressGridView.groups 原逻辑。
+private struct ActressCategorySearchBar: View {
+    @Binding var selection: ActressProfileCategory
+    @Binding var isSearching: Bool
+    @Binding var searchText: String
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var searchFocused: Bool
+
+    private var categories: [ActressProfileCategory] {
+        ActressProfileCategory.allCases
+    }
+    private var selectedIndex: Int {
+        categories.firstIndex(of: selection) ?? 0
+    }
+    private var bubbleFill: Color {
+        colorScheme == .dark
+            ? Color.black.opacity(0.42)
+            : Color.white.opacity(0.55)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let segmentWidth = geometry.size.width
+                / CGFloat(max(categories.count, 1))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.clear)
+                    .frame(height: 64)
+                    .liquidGlass(in: Capsule())
+                // 选中气泡：无描边（白边已去掉），搜索态
+                // 淡出缩没，胶囊本体原地变成搜索框。
+                RoundedRectangle(cornerRadius: 28,
+                                 style: .continuous)
+                    .fill(bubbleFill)
+                    .shadow(color: .black.opacity(
+                        colorScheme == .dark ? 0.35 : 0.12),
+                        radius: 5, y: 2)
+                    .frame(width: max(segmentWidth - 8, 0),
+                           height: 56)
+                    .offset(x: segmentWidth
+                            * CGFloat(selectedIndex) + 4)
+                    .opacity(isSearching ? 0 : 1)
+                    .scaleEffect(isSearching ? 0.92 : 1)
+                if isSearching {
+                    searchContent
+                        .transition(.opacity.combined(
+                            with: .offset(x: -18)))
+                } else {
+                    segmentContent(segmentWidth: segmentWidth)
+                        .transition(.opacity.combined(
+                            with: .offset(y: -12)))
+                }
+            }
+            .animation(.spring(response: 0.38,
+                               dampingFraction: 0.86),
+                       value: isSearching)
+            .animation(.spring(response: 0.35,
+                               dampingFraction: 0.8),
+                       value: selection)
+        }
+        .frame(height: 64)
+        .onChange(of: isSearching) { searching in
+            if searching {
+                // 等变形动画起步再聚焦，键盘与胶囊同步升起。
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.12) {
+                    searchFocused = true
+                }
+            } else {
+                searchFocused = false
+            }
+        }
+    }
+
+    private func segmentContent(
+        segmentWidth: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(categories.indices, id: \.self) { index in
+                let category = categories[index]
+                let isSelected = index == selectedIndex
+                VStack(spacing: 3) {
+                    Image(systemName: index == 0
+                          ? "person.fill" : "person.2.fill")
+                        .font(.system(size: 20,
+                                      weight: .semibold))
+                    Text(category.title)
+                        .font(.system(size: 13,
+                                      weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .foregroundStyle(isSelected
+                                 ? AppTheme.accent
+                                 : Color.primary.opacity(0.85))
+                .frame(width: segmentWidth, height: 64)
+                .contentShape(Rectangle())
+                // 单击立即切换（simultaneous 不等双击判定，
+                // 无卡顿延迟）；双击同格切到该类并开搜索。
+                // 双击时单击已先切好类，搜索正好搜这一类。
+                .simultaneousGesture(
+                    TapGesture(count: 1).onEnded {
+                        withAnimation(.spring(
+                            response: 0.35,
+                            dampingFraction: 0.8)) {
+                            selection = category
+                        }
+                    })
+                .onTapGesture(count: 2) {
+                    selection = category
+                    withAnimation(.spring(
+                        response: 0.38,
+                        dampingFraction: 0.86)) {
+                        isSearching = true
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(category.title)
+                .accessibilityAddTraits(
+                    isSelected ? [.isSelected] : [])
+                .accessibilityHint("点按切换，双击搜索\(category.title)")
+            }
+        }
+    }
+
+    private var searchContent: some View {
+        HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
+                .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(.secondary)
-            TextField("搜索\(selectedCategory.title)名字", text: $searchText)
+            TextField("搜索\(selection.title)",
+                      text: $searchText)
+                .frame(maxWidth: .infinity)
+                .font(.system(size: 17))
                 .foregroundStyle(.primary)
                 .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($searchFocused)
             if !searchText.isEmpty {
-                GlassCircleButton(systemImage: "xmark",
-                                  size: 32) {
+                Button {
                     searchText = ""
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13,
+                                      weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .liquidGlass(in: Circle())
+                        .contentShape(Circle())
                 }
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("清除搜索")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .liquidGlass(in: Capsule())
-        .padding(.horizontal, AppTheme.pagePadding)
-        .padding(.top, 14)
-        .frame(maxWidth: AppTheme.pageMaxWidth)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .frame(height: 64)
+        .contentShape(Capsule())
+        // 双击搜索胶囊（放大镜/空白区）缩回切换条并
+        // 清搜索；simultaneous 不挡单击聚焦/移光标。
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                withAnimation(.spring(
+                    response: 0.38,
+                    dampingFraction: 0.86)) {
+                    isSearching = false
+                    searchText = ""
+                }
+            })
     }
 }
 

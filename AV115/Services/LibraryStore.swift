@@ -1363,6 +1363,15 @@ final class LibraryStore: ObservableObject {
     private var batchFrameCoverCancelled = false
     /// 正在批量截帧的番号（手动读取同条时避让）。
     private(set) var batchFrameCoverCurrentCode: String?
+    /// 设置点「批量截高清帧封面」的跳转请求：切到
+    /// 未归类页并弹出手动选择页（不再直接全量跑）。
+    /// 未归类页呈现选择页后清掉，避免切回来重复弹。
+    @Published var batchFrameSelectionPending = false
+
+    func requestBatchFrameSelection() {
+        batchFrameSelectionPending = true
+        selectedTab = 4
+    }
 
     /// 手动批量截高清帧作主封面：用户点按钮就执行，
     /// 当前范围全部影片串行逐个截，不管已有高清封面/
@@ -1372,16 +1381,7 @@ final class LibraryStore: ObservableObject {
     /// - Parameter folderID: nil 截全部未归类（含文件夹内），
     ///   非 nil 只截该文件夹（含子文件夹）内的全部影片。
     func startBatchFrameCovers(folderID: String? = nil) {
-        guard batchFrameCoverTask == nil else { return }
-        guard isLoggedIn else {
-            batchFrameCoverProgressText = "请先登录 115，再批量截高清帧。"
-            return
-        }
-        guard !isScanning, !isScraping else {
-            batchFrameCoverProgressText =
-                "正在导入/刮削，等完成后再批量截高清帧。"
-            return
-        }
+        guard batchFrameCoverPreflight() else { return }
         // 文件夹页批量截帧含全部子文件夹里的影片。
         let subtree = folderID.map {
             uncategorizedFolderSubtreeIDs($0)
@@ -1401,9 +1401,41 @@ final class LibraryStore: ObservableObject {
             }
             return true
         }
-        let codes = scoped.filter {
+        beginBatchFrameCovers(codes: scoped.filter {
             $0.files.contains { !$0.pickcode.isEmpty }
+        }.map { $0.id })
+    }
+
+    /// 手动选择批量截帧（设置入口跳未归类勾选后调用）：
+    /// 只处理已选条目集合（按条目 id 去重，库内顺序
+    /// 入队），语义与全量一致：已有封面也重截、成功
+    /// 才覆盖、失败留旧、可取消、进度/汇总同一套。
+    func startBatchFrameCovers(entryIDs: Set<String>) {
+        guard batchFrameCoverPreflight() else { return }
+        let codes = entries.filter {
+            entryIDs.contains($0.id)
+                && $0.files.contains { !$0.pickcode.isEmpty }
         }.map { $0.id }
+        beginBatchFrameCovers(codes: codes)
+    }
+
+    /// 批量截帧前置检查（运行中/未登录/导入刮削中
+    /// 不跑并给出提示），全量与手动选择共用。
+    private func batchFrameCoverPreflight() -> Bool {
+        guard batchFrameCoverTask == nil else { return false }
+        guard isLoggedIn else {
+            batchFrameCoverProgressText = "请先登录 115，再批量截高清帧。"
+            return false
+        }
+        guard !isScanning, !isScraping else {
+            batchFrameCoverProgressText =
+                "正在导入/刮削，等完成后再批量截高清帧。"
+            return false
+        }
+        return true
+    }
+
+    private func beginBatchFrameCovers(codes: [String]) {
         guard !codes.isEmpty else {
             batchFrameCoverProgressText =
                 "当前范围没有可截帧的影片。"

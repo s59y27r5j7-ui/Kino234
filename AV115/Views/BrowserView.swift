@@ -227,9 +227,10 @@ struct BrowserView: View {
         // 行与分割线在圆角内裁齐。顶部留白：根页无
         // 顶栏 72（状态栏~54 + 空隙，列表上移）；
         // 子目录 126（状态栏 + 返回顶栏 + 空隙）；
-        // 底部 286 让出导入栏+Dock，滚到底最后一行
-        // 完整露出。往上滚时列表仍从液态玻璃顶栏/
-        // 导入栏/Dock 底下透过。
+        // 底部 360 让出渐变磨砂导入区（含顶部 56
+        // 淡入带）+Dock，滚到底最后一行完整露在
+        // 磨砂淡入带上方、不被覆盖。往上滚时列表
+        // 仍从液态玻璃顶栏/磨砂导入区/Dock 下透过。
         ScrollView {
             VStack(spacing: 0) {
                 if listAbnormal {
@@ -267,7 +268,7 @@ struct BrowserView: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, cid == "0" ? 72 : 126)
-            .padding(.bottom, 286)
+            .padding(.bottom, 360)
         }
         .fullBleedScroll()
         // 全设备全宽（含 iPad 横屏/分屏），背景满幅。
@@ -514,23 +515,29 @@ struct BrowserView: View {
                                   ? "checkmark.circle.fill" : "circle")
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text("导入至：")
-                            .font(.system(size: 16,
-                                          weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Text(importToUncategorized
-                             ? "未归类" : "媒体库")
-                            .font(.system(size: 16,
-                                          weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 12,
-                                          weight: .semibold))
-                            .foregroundStyle(.secondary)
+                    // 「导入至：媒体库」整串在胶囊内居中，
+                    // 下拉箭头单独靠右，不把文字挤偏。
+                    ZStack {
+                        HStack(spacing: 0) {
+                            Text("导入至：")
+                                .foregroundStyle(.primary)
+                            Text(importToUncategorized
+                                 ? "未归类" : "媒体库")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .font(.system(size: 16,
+                                      weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        HStack {
+                            Spacer()
+                            Image(systemName:
+                                    "chevron.up.chevron.down")
+                                .font(.system(size: 12,
+                                              weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .frame(height: 52)
@@ -562,10 +569,55 @@ struct BrowserView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        .liquidGlass(in: RoundedRectangle(
-            cornerRadius: 28, style: .continuous))
-        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
         .padding(.bottom, 8)
+        // 底板不做液态玻璃卡片：渐变磨砂玻璃与下边
+        // 通上适配成一整片——满宽、顶部 56 淡入带
+        // （上淡下实）、向下延伸 114 到屏幕最底
+        // （Dock 背后），无卡片边框、无黑缝；导入
+        // 说明/三点/导入至/导入都在这片磨砂区内，
+        // Dock 浮其上（Dock 本身不改）。背景不挡
+        // 列表点按（淡入带压住的行仍可点/可滚出）。
+        .background {
+            GeometryReader { geometry in
+                importFrostedBackdrop
+                    .frame(width: geometry.size.width,
+                           height: geometry.size.height + 170)
+                    .offset(y: -56)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    /// 导入区渐变磨砂：ultraThinMaterial 磨砂模糊 +
+    /// 页面底色染色渐变（透明→0.45→0.88，上淡下实，
+    /// 深浅色自动：浅色为浅色磨砂），再用渐变遮罩
+    /// 把顶边淡没（0 全透→0.14 半→0.30 全实），
+    /// 与列表融成一片而不是贴一层卡片。
+    private var importFrostedBackdrop: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+            Rectangle().fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: AppTheme.background
+                                .opacity(0), location: 0),
+                        .init(color: AppTheme.background
+                                .opacity(0.45), location: 0.35),
+                        .init(color: AppTheme.background
+                                .opacity(0.88), location: 1)],
+                    startPoint: .top, endPoint: .bottom))
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.55),
+                          location: 0.14),
+                    .init(color: .black, location: 0.30),
+                    .init(color: .black, location: 1)],
+                startPoint: .top, endPoint: .bottom)
+        }
     }
 
     // MARK: 加载
