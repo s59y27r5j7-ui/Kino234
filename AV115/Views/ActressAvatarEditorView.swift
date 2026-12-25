@@ -121,11 +121,14 @@ struct ActressAvatarEditorView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button("取消") { dismiss() }
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(minWidth: 52, minHeight: 44)
-                .contentShape(Rectangle())
+            Button {
+                dismiss()
+            } label: {
+                Text("取消")
+                    .frame(minWidth: 36, minHeight: 28)
+            }
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: true))
         }
     }
 
@@ -291,17 +294,15 @@ struct ActressAvatarEditorView: View {
             save()
         } label: {
             if isSaving {
-                ProgressView().tint(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 54)
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 30)
             } else {
                 Text("保存头像")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 54)
+                    .frame(maxWidth: .infinity, minHeight: 30)
             }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(GlassCapsuleButtonStyle(
+            kind: .primary, compact: false))
         .disabled(sourceImage == nil || isLoadingFrame || isSaving)
     }
 
@@ -311,10 +312,13 @@ struct ActressAvatarEditorView: View {
                 .font(.footnote)
                 .foregroundStyle(.red)
             if let entry = selectedEntry {
-                Button("重试加载高清帧") {
+                Button {
                     Task { await loadFrame(entry) }
+                } label: {
+                    Text("重试加载高清帧").frame(minHeight: 28)
                 }
-                .font(.footnote.bold())
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
             }
             Text("也可以换一部影片再试。不会用低清封面凑头像。")
                 .font(.caption)

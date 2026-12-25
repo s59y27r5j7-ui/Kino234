@@ -71,19 +71,26 @@ struct WebLoginView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    GlassCircleButton(systemImage: "xmark",
+                                      size: 44, badgeCount: 0) {
+                        dismiss()
+                    }
+                    .accessibilityLabel("取消")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("登录完成") {
                         Task { await attemptLogin(auto: false) }
                     }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .primary, compact: true))
                     .disabled(isVerifying)
                 }
                 ToolbarItem(placement: .bottomBar) {
                     Button("切换账号（清除网页登录状态）") {
                         Task { await clearWebCookiesAndReload() }
                     }
-                    .font(.footnote)
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .normal, compact: true))
                     .disabled(isVerifying)
                 }
             }

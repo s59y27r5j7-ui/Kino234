@@ -37,8 +37,8 @@ struct ContentView: View {
                 tabView
             }
         }
-            // 重复点击当前标签只返回上一级、不跳回根页：
-            // 系统默认 re-tap 是 popToRoot，装代理拦截。
+            // 重按当前标签原地不动：系统默认 re-tap 会
+            // 弹回根页，装代理拦截、直接吞掉这次点击。
             .overlay {
                 TabReselectInstaller()
                     .frame(width: 0, height: 0)
@@ -179,11 +179,10 @@ struct AppLockView: View {
                 authenticate()
             } label: {
                 Text(isAuthenticating ? "验证中…" : "解锁")
-                    .font(.system(size: 17, weight: .semibold))
                     .frame(maxWidth: 240)
-                    .frame(height: 50)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .primary, compact: false))
             .disabled(isAuthenticating)
             if noPasscode {
                 // 开锁后用户又删了系统锁屏密码时验证无从
@@ -191,7 +190,8 @@ struct AppLockView: View {
                 Button("设备未设锁屏密码，直接进入") {
                     onUnlock()
                 }
-                .font(.footnote)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
             }
             Spacer()
         }
@@ -240,16 +240,17 @@ struct AppLockView: View {
     }
 }
 
-// MARK: - 重复点击当前标签只回上一级
+// MARK: - 重按当前标签原地不动
 
-/// 系统默认重复点击当前标签会 popToRoot 直接跳回根页；
-/// 用户要求只返回上一级、别跳级。SwiftUI 的 selection
-/// Binding 对 re-tap 不保证回调，且现有 NavigationLink
-/// 都是无值 destination 型、NavigationPath 管不住，
-/// 故在 UIKit 层拦截：给 UITabBarController 套一层代理，
-/// shouldSelect 发现点的是当前标签时，对该标签的
-/// UINavigationController 只 pop 一级并 return false
-/// （已在根页则无动作）；切其他标签照常转发原代理。
+/// 系统默认重按当前标签会弹回根页；用户要求原地不动：
+/// 在第几级就停在第几级，一级都不退。SwiftUI 的
+/// selection Binding 对 re-tap 不保证回调，且现有
+/// NavigationLink 都是无值 destination 型、
+/// NavigationPath 管不住，故在 UIKit 层拦截：给
+/// UITabBarController 套一层代理，shouldSelect 发现
+/// 点的是当前标签时只 return false 吞掉点击，不做
+/// 任何导航动作；切其他标签照常转发原代理，各标签
+/// 导航栈由 TabView 各自保留、互不重置。
 /// iOS 26 Tab 与旧版 tabItem 两路底层都是
 /// UITabBarController，一并生效。
 private struct TabReselectInstaller: UIViewControllerRepresentable {
@@ -347,13 +348,9 @@ private final class TabDelegateProxy: NSObject,
         _ tabBarController: UITabBarController,
         shouldSelect viewController: UIViewController) -> Bool {
         if viewController === tabBarController.selectedViewController {
-            // 点当前标签：只 pop 一级，根页无动作；
-            // return false 阻止系统 popToRoot 跳级。
-            if let nav = Self.findNavigationController(
-                in: viewController),
-               nav.viewControllers.count > 1 {
-                nav.popViewController(animated: true)
-            }
+            // 重按当前标签原地不动：只 return false 吞掉
+            // 点击，绝不退栈、绝不回根页；返回上一级
+            // 只走返回钮/左滑（各退一级）。
             return false
         }
         return original?.tabBarController?(
@@ -380,19 +377,6 @@ private final class TabDelegateProxy: NSObject,
             return original
         }
         return super.forwardingTarget(for: aSelector)
-    }
-
-    private static func findNavigationController(
-        in vc: UIViewController) -> UINavigationController? {
-        if let nav = vc as? UINavigationController {
-            return nav
-        }
-        for child in vc.children {
-            if let found = findNavigationController(in: child) {
-                return found
-            }
-        }
-        return nil
     }
 }
 
@@ -1059,6 +1043,7 @@ struct SettingsView: View {
                 icon: "square.and.arrow.up.fill", iconColor: .green,
                 title: store.isBackupWorking
                     ? "正在打包备份…" : "导出备份（全部封面+信息）",
+                kind: .primary,
                 disabled: store.isBackupWorking) {
                 Task {
                     do {
@@ -1074,7 +1059,7 @@ struct SettingsView: View {
             SettingsDivider()
             SettingsButtonRow(
                 icon: "square.and.arrow.down.fill", iconColor: .blue,
-                title: "导入备份包",
+                title: "导入备份包", kind: .normal,
                 disabled: store.isBackupWorking
                     || store.isScanning || store.isScraping) {
                 showBackupImporter = true
@@ -1106,6 +1091,7 @@ struct SettingsView: View {
                 Spacer()
                 Toggle("", isOn: $followDeviceOrientation)
                     .labelsHidden()
+                    .tint(Color.accentColor)
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 52)
@@ -1118,21 +1104,23 @@ struct SettingsView: View {
             title: "刮削与兜底数据源", icon: "wand.and.stars",
             iconColor: .teal,
             footer: "JavDB 接口刮削需要登录账号，不登录会全部刮削失败。JavDB 失败后依次尝试各兜底源，番号严格一致且封面能下载才采用；刮削时请开 VPN，成功后封面与信息缓存在本机。") {
-            HStack(spacing: 12) {
-                SettingsIcon(systemImage: "antenna.radiowaves.left.and.right",
-                             color: .teal)
-                Text("刮削来源")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.primary)
-                Spacer()
-                Picker("刮削来源", selection: $scrapeSource) {
-                    Text("API 优先").tag("apiFirst")
-                    Text("仅网页").tag("webOnly")
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    SettingsIcon(
+                        systemImage: "antenna.radiowaves.left.and.right",
+                        color: .teal)
+                    Text("刮削来源")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.primary)
+                    Spacer()
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
+                GlassSegmentedControl(
+                    options: [(value: "apiFirst", title: "API 优先"),
+                              (value: "webOnly", title: "仅网页")],
+                    selection: $scrapeSource)
             }
             .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(minHeight: 52)
             .hitRect()
             ForEach(Array(FallbackSource.allCases.enumerated()),
@@ -1260,6 +1248,7 @@ struct SettingsView: View {
                     if target != isOn { onChange(target) }
                 }))
                 .labelsHidden()
+                .tint(Color.accentColor)
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
@@ -1330,7 +1319,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.4.5" }
+    static var versionText: String { "v2.4.6" }
 }
 
 // MARK: - 设置行组件
@@ -1409,27 +1398,45 @@ struct SettingsRow: View {
     }
 }
 
-/// 设置按钮行。
+/// 设置按钮行：整行玻璃行样式（GlassRowButtonStyle），
+/// 标题色按 kind：primary 强调色加粗、normal 主色、
+/// destructive 红字（destructive=true 等同 .destructive，
+/// 旧调用点不用改）。行高 52，热区整行。
 struct SettingsButtonRow: View {
     let icon: String
     let iconColor: Color
     let title: String
     var destructive: Bool = false
+    var kind: GlassButtonKind = .normal
     var disabled: Bool = false
     var action: () -> Void
+
+    private var effectiveKind: GlassButtonKind {
+        destructive ? .destructive : kind
+    }
+
+    private var titleColor: Color {
+        switch effectiveKind {
+        case .primary, .selected: return Color.accentColor
+        case .destructive: return Color.red
+        case .normal: return Color.primary
+        }
+    }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 SettingsIcon(systemImage: icon, color: iconColor)
                 Text(title)
-                    .font(.system(size: 15,
-                                  weight: destructive ? .regular
-                                      : .medium))
-                    .foregroundStyle(destructive ? Color.red
-                                     : Color.accentColor)
+                    .font(.system(
+                        size: 15,
+                        weight: effectiveKind == .primary
+                            ? .semibold
+                            : effectiveKind == .destructive
+                                ? .regular : .medium))
+                    .foregroundStyle(titleColor)
                 Spacer()
-                if !destructive {
+                if effectiveKind != .destructive {
                     Image(systemName: "chevron.right")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
@@ -1439,7 +1446,7 @@ struct SettingsButtonRow: View {
             .frame(minHeight: 52)
             .hitRect()
         }
-        .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+        .buttonStyle(GlassRowButtonStyle())
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
     }
@@ -1472,6 +1479,7 @@ struct SourceToggleView: View {
             Spacer()
             Toggle("", isOn: $enabled.animation(AppAnimation.quick))
                 .labelsHidden()
+                .tint(Color.accentColor)
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
@@ -1510,15 +1518,24 @@ struct LeadActressChoiceView: View {
                                     .font(.caption.bold())
                                     .foregroundStyle(.secondary)
                             }
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
+                        .buttonStyle(GlassRowButtonStyle())
                     }
                 }
                 Section {
-                    Button("跳过（暂用第一位：\(choice.actresses.first ?? "")）") {
+                    Button {
                         store.resolveLeadChoice(
                             code: choice.code, name: nil)
+                    } label: {
+                        Text("跳过（暂用第一位："
+                             + "\(choice.actresses.first ?? "")）")
+                            .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .normal, compact: false))
+                    .listRowBackground(Color.clear)
                 }
             }
             .navigationTitle("选主演员")

@@ -53,11 +53,28 @@ enum ActressCheckDriveSort: String, CaseIterable, Identifiable {
 /// 下边选中视频/子文件夹后点「导入到未归类」：
 /// 不弹刮削/截帧，选中几个视频未归类就几条单独条目，
 /// 原归类条目同步减少（见 LibraryStore 核对导入）。
+///
+/// 呈现方式是演员页上的 overlay（不用 sheet，定不住）：
+/// 展开时盖住演员页；顶栏上滑收起成悬浮胶囊，展开内容
+/// 仍留在视图树里（只隐藏+关触摸），路径/勾选/上下
+/// 排序/滚动位置全部保留，底层演员页恢复可操作；
+/// 点胶囊原样展开。真正退出只有展开态左上返回圆钮
+/// （收起态胶囊没有退出钮），退出走 onExit 由父页
+/// 清掉目标、整页销毁。
 struct ActressCheckView: View {
     @EnvironmentObject private var store: LibraryStore
-    @Environment(\.dismiss) private var dismiss
 
     let actressName: String
+    /// 是否收起成悬浮胶囊（父页持有，退出时一并复位）。
+    @Binding var isCollapsed: Bool
+    /// 真正退出：父页清 checkTarget 销毁本页。
+    let onExit: () -> Void
+
+    /// 收起胶囊的纵向位置：0 = 贴近顶部（安全区下
+    /// 8pt），可拖到接近底部标签栏上方。拖动中记录
+    /// 起始偏移，松手停在钳制后的位置。
+    @State private var pillOffsetY: CGFloat = 0
+    @State private var pillDragStartOffset: CGFloat?
 
     /// 上边排序记忆（独立键，默认番号；不影响首页/
     /// 演员详情/下边网盘的排序）。
@@ -120,34 +137,35 @@ struct ActressCheckView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            PageTopBar(title: "核对影片") {
-                Button("完成") { dismiss() }
-                    .font(.system(size: 16, weight: .semibold))
-                    .disabled(isImporting)
-            }
-            GeometryReader { geometry in
-                // 固定比例：上下卡各占可用高度一半，
-                // 中间只留 12 间隔，底部导入栏固定高，
-                // 列表填满卡片内部滑动，不留大空白。
-                let bottomBarHeight: CGFloat = 64
-                let cardHeight = max(
-                    160,
-                    (geometry.size.height - bottomBarHeight - 24) / 2)
-                VStack(spacing: 12) {
-                    topCard
-                        .frame(height: cardHeight)
-                    bottomCard
-                        .frame(height: cardHeight)
-                    bottomBar
-                        .frame(height: bottomBarHeight)
+        // GeometryReader 只为拿到 overlay 容器高度给
+        // 胶囊拖动钳制用；它和 ZStack 本身不产生热区，
+        // 收起时只有胶囊能点，底层演员页不被挡。
+        GeometryReader { geometry in
+            ZStack(alignment: .top) {
+                if !isCollapsed {
+                    // 展开态底色盖住演员页并挡住其触摸；
+                    // 收起时整块移除，不留全屏热区。
+                    AppTheme.background
+                        .ignoresSafeArea()
                 }
-                .padding(.horizontal, AppTheme.pagePadding)
-                .padding(.bottom, 12)
+                expandedContent
+                    .opacity(isCollapsed ? 0 : 1)
+                    .scaleEffect(isCollapsed ? 0.98 : 1)
+                    .allowsHitTesting(!isCollapsed)
+                    .accessibilityHidden(isCollapsed)
+                if isCollapsed {
+                    collapsedPill(containerSize: geometry.size)
+                        .transition(.move(edge: .top)
+                            .combined(with: .opacity))
+                }
             }
+            .frame(width: geometry.size.width,
+                   height: geometry.size.height,
+                   alignment: .top)
         }
-        .background(AppTheme.background.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        .animation(AppAnimation.standard, value: isCollapsed)
+        // 登录 sheet / 导入结果 alert 挂在根部：展开、
+        // 收起两种状态下都能正常弹出。
         .sheet(isPresented: $showLogin) {
             LoginView()
                 .environmentObject(store)
@@ -172,6 +190,141 @@ struct ActressCheckView: View {
             if loggedIn { Task { await loadCurrent() } }
         }
         .immersiveStatusBar()
+    }
+
+    /// 展开态：顶栏（抓手 + 返回 + 标题）+ 上下双卡
+    /// + 底部导入栏。收起时整块隐藏但不销毁，
+    /// 列表滚动/勾选/路径原样保留。
+    private var expandedContent: some View {
+        VStack(spacing: 0) {
+            expandedHeader
+            GeometryReader { geometry in
+                // 固定比例：上下卡各占可用高度一半，
+                // 中间只留 12 间隔，底部导入栏固定高，
+                // 列表填满卡片内部滑动，不留大空白。
+                let bottomBarHeight: CGFloat = 64
+                let cardHeight = max(
+                    160,
+                    (geometry.size.height - bottomBarHeight - 24) / 2)
+                VStack(spacing: 12) {
+                    topCard
+                        .frame(height: cardHeight)
+                    bottomCard
+                        .frame(height: cardHeight)
+                    bottomBar
+                        .frame(height: bottomBarHeight)
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.bottom, 12)
+            }
+        }
+    }
+
+    /// 展开态顶栏：顶部抓手胶囊提示可上滑收起；
+    /// 左上返回圆钮是唯一真正退出（导入中禁用变淡）。
+    /// 上滑手势只挂在顶栏上，上下列表滚动永远不会
+    /// 收起或退出本页。
+    private var expandedHeader: some View {
+        VStack(spacing: 4) {
+            Capsule()
+                .fill(Color.secondary.opacity(0.45))
+                .frame(width: 40, height: 5)
+                .padding(.top, 6)
+                .accessibilityHidden(true)
+            HStack(spacing: 12) {
+                GlassCircleButton(systemImage: "chevron.left") {
+                    onExit()
+                }
+                .disabled(isImporting)
+                .opacity(isImporting ? 0.45 : 1)
+                .accessibilityLabel("退出核对")
+                Text("核对影片")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, AppTheme.pagePadding)
+            .padding(.bottom, 8)
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .onEnded { value in
+                    // 明显上滑（纵向为主）才收起；
+                    // 横滑/小幅拖动不触发，点按返回钮
+                    // 距离不够也不会误收起。
+                    if value.translation.height < -50,
+                       abs(value.translation.height)
+                        > abs(value.translation.width) {
+                        withAnimation(AppAnimation.standard) {
+                            isCollapsed = true
+                        }
+                    }
+                })
+        .accessibilityHint("上滑顶栏可收起为悬浮胶囊")
+    }
+
+    /// 收起态悬浮胶囊：显示演员与已选数，点按展开；
+    /// 可上下拖动停在任意高度（钳制在顶部与底部
+    /// 标签栏上方之间），没有退出钮。拖动手势只在
+    /// 胶囊本身，胶囊外触摸全部落到底层演员页。
+    private func collapsedPill(containerSize: CGSize)
+        -> some View {
+        // 胶囊顶部偏移范围 8...(容器高-170)：底部留出
+        // 标签栏 + 胶囊自身高度，不会被标签栏盖住。
+        let maxOffset = max(0, containerSize.height - 178)
+        return HStack(spacing: 8) {
+            Text("核对影片 · \(actressName) · 已选 \(selected.count) 项")
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 13, weight: .semibold))
+        }
+        // 长演员名截断在屏宽内，胶囊不溢出屏幕。
+        .frame(maxWidth: max(0, containerSize.width - 64))
+        .glassCapsuleLabel(kind: .normal, compact: false)
+        .contentShape(Capsule())
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .offset(y: min(max(pillOffsetY, 0), maxOffset))
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if pillDragStartOffset == nil {
+                        pillDragStartOffset = pillOffsetY
+                    }
+                    let start = pillDragStartOffset ?? pillOffsetY
+                    pillOffsetY = min(
+                        max(start + value.translation.height, 0),
+                        maxOffset)
+                }
+                .onEnded { value in
+                    pillDragStartOffset = nil
+                    if abs(value.translation.height) < 8,
+                       abs(value.translation.width) < 8 {
+                        // 几乎没移动 = 点按：展开回原样。
+                        withAnimation(AppAnimation.standard) {
+                            isCollapsed = false
+                        }
+                    } else {
+                        withAnimation(AppAnimation.standard) {
+                            pillOffsetY = min(
+                                max(pillOffsetY, 0), maxOffset)
+                        }
+                    }
+                })
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            "核对影片，\(actressName)，已选 \(selected.count) 项")
+        .accessibilityHint("点按展开，可上下拖动")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            withAnimation(AppAnimation.standard) {
+                isCollapsed = false
+            }
+        }
     }
 
     // MARK: - 上边：演员番号列表
@@ -237,13 +390,33 @@ struct ActressCheckView: View {
 
     private var bottomCard: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text("115 网盘")
                     .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
                 Text("\(visibleItems.count) 个")
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 4)
+                // 全选/取消全选只作用于当前目录可见项
+                // （文件夹+视频，字幕本就隐藏），跨目录
+                // 已累计的勾选不受影响。
+                Button(allVisibleSelected
+                       ? "取消全选" : "全选") {
+                    toggleSelectAllVisible()
+                }
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: allVisibleSelected
+                        ? .selected : .normal,
+                    compact: true))
+                .disabled(visibleItems.isEmpty
+                          || isLoading || isImporting)
+                .accessibilityLabel(allVisibleSelected
+                                    ? "取消全选当前目录"
+                                    : "全选当前目录")
                 Menu {
                     ForEach(ActressCheckDriveSort.allCases) { order in
                         Button {
@@ -271,39 +444,60 @@ struct ActressCheckView: View {
         .groupedCard()
     }
 
+    /// 排序菜单胶囊（上下共用）：只显示当前排序名 +
+    /// 下拉箭头，紧凑玻璃胶囊；下边还要挤下全选钮，
+    /// 不再带「排序：」前缀（无障碍标签仍是排序）。
     private func sortLabel(title: String) -> some View {
         HStack(spacing: 4) {
-            Text("排序：\(title)")
-                .font(.system(size: 14, weight: .semibold))
+            Text(title)
+                .lineLimit(1)
             Image(systemName: "chevron.down")
                 .font(.system(size: 11, weight: .semibold))
         }
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(AppTheme.fillBackground,
-                    in: RoundedRectangle(cornerRadius: 10,
-                                         style: .continuous))
-        .hitRect()
+        .glassCapsuleLabel(kind: .normal, compact: true)
+    }
+
+    /// 当前目录可见项是否已全部有效勾选（显式勾选或
+    /// 被已选祖先文件夹覆盖都算）。
+    private var allVisibleSelected: Bool {
+        !visibleItems.isEmpty && visibleItems.allSatisfy {
+            isEffectivelySelected($0)
+        }
+    }
+
+    /// 全选/取消全选当前目录：与逐项勾选同一模型。
+    /// 全选：逐项解除排除，无祖先覆盖时记显式勾选；
+    /// 取消：逐项删显式勾选，有祖先覆盖时记排除。
+    /// 其他目录累计的勾选/排除一律不动。
+    private func toggleSelectAllVisible() {
+        let ancestor = ancestorSelected
+        if allVisibleSelected {
+            for item in visibleItems {
+                selected.removeValue(forKey: item.id)
+                if ancestor {
+                    excludedIDs.insert(item.id)
+                }
+            }
+        } else {
+            for item in visibleItems {
+                excludedIDs.remove(item.id)
+                if !ancestor {
+                    selected[item.id] = item
+                }
+            }
+        }
     }
 
     /// 路径栏：左返回上一级，路径每层可点跳转，
     /// 当前层加粗；路径太长横向滑动并滚到当前层。
     private var pathBar: some View {
         HStack(spacing: 6) {
-            Button {
+            GlassCircleButton(systemImage: "chevron.left",
+                              size: 44) {
                 goBack()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(path.count > 1
-                                     ? Color.accentColor
-                                     : Color.secondary)
-                    .frame(width: 32, height: 32)
-                    .hitRect()
             }
-            .buttonStyle(PressScaleButtonStyle())
             .disabled(path.count <= 1 || isLoading)
+            .opacity(path.count <= 1 || isLoading ? 0.45 : 1)
             .accessibilityLabel("返回上一级")
 
             ScrollViewReader { proxy in
@@ -330,7 +524,7 @@ struct ActressCheckView: View {
                                         ? Color.primary
                                         : Color.accentColor)
                                     .lineLimit(1)
-                                    .padding(.vertical, 6)
+                                    .padding(.vertical, 10)
                                     .hitRect()
                             }
                             .buttonStyle(.plain)
@@ -348,11 +542,10 @@ struct ActressCheckView: View {
                 }
             }
         }
-        .padding(.horizontal, 6)
-        .frame(height: 38)
-        .background(AppTheme.fillBackground,
-                    in: RoundedRectangle(cornerRadius: 10,
-                                         style: .continuous))
+        .padding(.horizontal, 4)
+        .frame(height: 52)
+        .liquidGlass(in: RoundedRectangle(
+            cornerRadius: 16, style: .continuous))
     }
 
     @ViewBuilder
@@ -365,7 +558,8 @@ struct ActressCheckView: View {
                 Text("未登录 115")
                     .font(.system(size: 16, weight: .semibold))
                 Button("登录 115") { showLogin = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .primary, compact: false))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if isLoading && items.isEmpty {
@@ -389,7 +583,8 @@ struct ActressCheckView: View {
                 Button("重试") {
                     Task { await loadCurrent() }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: false))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visibleItems.isEmpty {
@@ -420,13 +615,9 @@ struct ActressCheckView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: item.isDirectory
-                          ? "folder.fill" : "film.fill")
-                        .font(.system(size: 26))
-                        .foregroundStyle(item.isDirectory
-                                         ? AppTheme.folderBlue
-                                         : Color.secondary)
-                        .frame(width: 34)
+                    GlassFileIcon(
+                        kind: item.isDirectory ? .folder : .video,
+                        size: 40)
                     Text(item.name)
                         .font(.system(size: 16))
                         .foregroundStyle(.primary)
@@ -445,13 +636,9 @@ struct ActressCheckView: View {
             Button {
                 toggle(item)
             } label: {
-                Image(systemName: isEffectivelySelected(item)
-                      ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 25))
-                    .foregroundStyle(isEffectivelySelected(item)
-                                     ? Color.accentColor
-                                     : Color.secondary)
-                    .frame(width: 38, height: 38)
+                GlassCheckbox(
+                    isOn: isEffectivelySelected(item), size: 26)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -484,11 +671,10 @@ struct ActressCheckView: View {
                 startImport()
             } label: {
                 Text("导入到未归类")
-                    .font(.system(size: 16, weight: .semibold))
                     .frame(minWidth: 118)
-                    .frame(height: 46)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .primary, compact: false))
             .disabled(selected.isEmpty || isBusy
                       || !store.isLoggedIn)
         }

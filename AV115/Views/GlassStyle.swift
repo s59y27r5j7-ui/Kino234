@@ -93,7 +93,7 @@ struct PageTopBar<Trailing: View>: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .liquidGlass(in: Circle())
                         .contentShape(Circle())
                 }
@@ -201,7 +201,7 @@ extension View {
         }
     }
 
-    /// 分组圆角卡：语义卡底 + 细描边，设置/失败/文件列表共用。
+    /// 分组圆角卡：语义卡底 + 细描边，设置/文件列表共用。
     func groupedCard(cornerRadius: CGFloat = AppTheme.cardCornerRadius)
         -> some View {
         self
@@ -234,18 +234,522 @@ extension View {
 
 // MARK: - 通用控件
 
-/// 圆形玻璃按钮（媒体库右上排序/刷新/失败、详情返回/更多等）。
+/// 胶囊按钮语义：普通/主操作（蓝玻璃）/危险/已选中。
+/// 除 primary 外材质与底栏、圆钮同一套 liquidGlass，
+/// 只换文字色；primary 用强调色染色玻璃 + 白字。
+enum GlassButtonKind {
+    case normal
+    case primary
+    case destructive
+    case selected
+}
+
+private extension View {
+    /// 胶囊按钮底：primary 为蓝玻璃（iOS 26 染色
+    /// glassEffect，低版本强调色填充 + 白色高光描边 +
+    /// 阴影兜底），其余走通用 liquidGlass。
+    @ViewBuilder
+    func glassCapsuleBackground(kind: GlassButtonKind,
+                                isEnabled: Bool) -> some View {
+        if kind == .primary {
+            if #available(iOS 26.0, *) {
+                self.glassEffect(
+                    .regular.tint(
+                        AppTheme.accent.opacity(isEnabled ? 1 : 0.8)),
+                    in: Capsule())
+            } else {
+                self
+                    .background {
+                        Capsule().fill(AppTheme.accent.opacity(
+                            isEnabled ? 1 : 0.75))
+                    }
+                    .overlay {
+                        Capsule().stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.55),
+                                         Color.white.opacity(0.12),
+                                         Color.white.opacity(0.30)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                            lineWidth: 0.8)
+                    }
+                    .shadow(color: AppTheme.accent.opacity(0.35),
+                            radius: 10, y: 4)
+            }
+        } else {
+            self.liquidGlass(in: Capsule())
+        }
+    }
+}
+
+/// 胶囊按钮标签外观（ButtonStyle 与 Menu/NavigationLink
+/// 标签共用同一份，避免两处样式漂移）。禁用态读
+/// isEnabled 环境：整体淡化，primary 填充另降一档。
+private struct GlassCapsuleLabelModifier: ViewModifier {
+    let kind: GlassButtonKind
+    let compact: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var foreground: Color {
+        switch kind {
+        case .normal: return .primary
+        case .primary: return .white
+        case .destructive: return .red
+        case .selected: return AppTheme.accent
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: compact ? 14 : 16, weight: .semibold))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, compact ? 12 : 18)
+            .padding(.vertical, compact ? 8 : 12)
+            .frame(minHeight: compact ? 36 : 46)
+            .glassCapsuleBackground(kind: kind, isEnabled: isEnabled)
+            .contentShape(Capsule())
+            .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+/// 全 App 普通页面胶囊按钮：与底栏/圆钮同一液态玻璃
+/// 材质。按压缩小 + 提亮，禁用淡化。标签不要自带
+/// font/foregroundStyle，否则会盖掉这里的语义色。
+struct GlassCapsuleButtonStyle: ButtonStyle {
+    var kind: GlassButtonKind = .normal
+    var compact: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Inner(configuration: configuration, kind: kind, compact: compact)
+    }
+
+    private struct Inner: View {
+        let configuration: ButtonStyleConfiguration
+        let kind: GlassButtonKind
+        let compact: Bool
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .modifier(GlassCapsuleLabelModifier(
+                    kind: kind, compact: compact))
+                .scaleEffect(configuration.isPressed && isEnabled
+                             ? 0.96 : 1)
+                .brightness(configuration.isPressed && isEnabled
+                            ? 0.04 : 0)
+                .animation(.spring(response: 0.28, dampingFraction: 0.8),
+                           value: configuration.isPressed)
+        }
+    }
+}
+
+/// 设置页整行可点按钮的标签外观（圆角玻璃行）。
+private struct GlassRowLabelModifier: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(in: RoundedRectangle(cornerRadius: 18,
+                                               style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 18,
+                                           style: .continuous))
+            .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+/// 设置页可点行按钮样式：整行玻璃底 + 轻按压反馈。
+/// 标签内容（图标/文字/Spacer/箭头）由调用方排，
+/// 不要再自带横向 padding。
+struct GlassRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Inner(configuration: configuration)
+    }
+
+    private struct Inner: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .modifier(GlassRowLabelModifier())
+                .scaleEffect(configuration.isPressed && isEnabled
+                             ? 0.985 : 1)
+                .brightness(configuration.isPressed && isEnabled
+                            ? 0.04 : 0)
+                .animation(.spring(response: 0.28, dampingFraction: 0.8),
+                           value: configuration.isPressed)
+        }
+    }
+}
+
+extension View {
+    /// 胶囊玻璃标签：给 Menu / NavigationLink 等没有
+    /// ButtonStyle 按压态的标签用，外观与
+    /// GlassCapsuleButtonStyle 一致（无按压反馈）。
+    func glassCapsuleLabel(kind: GlassButtonKind = .normal,
+                           compact: Bool = false) -> some View {
+        modifier(GlassCapsuleLabelModifier(kind: kind, compact: compact))
+    }
+
+    /// 玻璃行标签：给 NavigationLink 等标签用，
+    /// 外观与 GlassRowButtonStyle 一致（无按压反馈）。
+    func glassRowLabel() -> some View {
+        modifier(GlassRowLabelModifier())
+    }
+}
+
+/// 一体液态玻璃分段控件：整条玻璃轨道 + 比轨道更高、
+/// 上下凸出的选中气泡（浅色白泡/深色浅炭灰泡，
+/// 高光描边 + 柔影），切换时气泡弹性滑动。
+/// 容器高 58 容纳 54 气泡，轨道 44 居中，布局不跳；
+/// 宽度撑满父容器（调用方给横向 padding），
+/// 适用于 2–4 个选项。
+struct GlassSegmentedControl<T: Hashable>: View {
+    let options: [(value: T, title: String)]
+    @Binding var selection: T
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(options: [(value: T, title: String)],
+         selection: Binding<T>) {
+        self.options = options
+        self._selection = selection
+    }
+
+    private var selectedIndex: Int {
+        options.firstIndex { $0.value == selection } ?? 0
+    }
+
+    private var bubbleFill: LinearGradient {
+        if colorScheme == .dark {
+            return LinearGradient(
+                colors: [Color(white: 0.34), Color(white: 0.24)],
+                startPoint: .top, endPoint: .bottom)
+        }
+        return LinearGradient(
+            colors: [Color.white, Color.white.opacity(0.92)],
+            startPoint: .top, endPoint: .bottom)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let count = max(options.count, 1)
+            // 轨道内左右各留 4，气泡宽 = 单段宽。
+            let segmentWidth = max(geometry.size.width - 8, 0)
+                / CGFloat(count)
+            ZStack(alignment: .leading) {
+                Color.clear
+                    .frame(height: 44)
+                    .liquidGlass(in: Capsule())
+
+                Capsule()
+                    .fill(bubbleFill)
+                    .overlay {
+                        Capsule().stroke(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(
+                                        colorScheme == .dark ? 0.45 : 0.9),
+                                    Color.primary.opacity(0.08),
+                                    Color.white.opacity(
+                                        colorScheme == .dark ? 0.18 : 0.5)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                            lineWidth: 0.8)
+                    }
+                    .shadow(color: .black.opacity(
+                                colorScheme == .dark ? 0.45 : 0.18),
+                            radius: 8, y: 3)
+                    .frame(width: segmentWidth, height: 54)
+                    .offset(x: 4 + segmentWidth * CGFloat(selectedIndex))
+
+                HStack(spacing: 0) {
+                    ForEach(options.indices, id: \.self) { index in
+                        let isSelected = options[index].value == selection
+                        Button {
+                            selection = options[index].value
+                        } label: {
+                            Text(options[index].title)
+                                .font(.system(
+                                    size: 15,
+                                    weight: isSelected
+                                        ? .semibold : .medium))
+                                .foregroundStyle(isSelected
+                                                 ? AppTheme.accent
+                                                 : Color.primary.opacity(0.8))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 58)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(
+                            isSelected ? .isSelected : AccessibilityTraits())
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+            .frame(height: 58)
+            .animation(.spring(response: 0.38, dampingFraction: 0.82),
+                       value: selection)
+        }
+        .frame(height: 58)
+    }
+}
+
+/// 文件列表液态玻璃图标：文件夹为蓝色玻璃文件夹形
+/// （页签 + 主体），视频/字幕/文档为玻璃圆角牌。
+/// 统一占位宽 size、高 size*0.82，各类居中对齐，
+/// 列表行图标列不跳动。
+struct GlassFileIcon: View {
+    enum Kind {
+        case folder
+        case video
+        case subtitle
+        case document
+    }
+
+    let kind: Kind
+    var size: CGFloat = 44
+
+    init(kind: Kind, size: CGFloat = 44) {
+        self.kind = kind
+        self.size = size
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .folder: folderIcon
+            case .video: videoIcon
+            case .subtitle: subtitleIcon
+            case .document: documentIcon
+            }
+        }
+        .frame(width: size, height: size * 0.82)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: 文件夹
+
+    private var folderIcon: some View {
+        ZStack {
+            // 页签（在主体后方，只露出左上部分）。
+            RoundedRectangle(cornerRadius: size * 0.09,
+                             style: .continuous)
+                .fill(LinearGradient(
+                    colors: [AppTheme.folderBlue,
+                             Color(red: 0.16, green: 0.52, blue: 0.95)],
+                    startPoint: .top, endPoint: .bottom))
+                .frame(width: size * 0.44, height: size * 0.24)
+                .offset(x: -size * 0.25, y: -size * 0.28)
+            // 主体：蓝玻璃渐变 + 顶部高光 + 高光描边。
+            RoundedRectangle(cornerRadius: size * 0.12,
+                             style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color(red: 0.55, green: 0.80, blue: 1.0),
+                             AppTheme.folderBlue,
+                             Color(red: 0.20, green: 0.56, blue: 0.97)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay {
+                    RoundedRectangle(cornerRadius: size * 0.12,
+                                     style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color.white.opacity(0.32),
+                                     Color.white.opacity(0.0)],
+                            startPoint: .top, endPoint: .center))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: size * 0.12,
+                                     style: .continuous)
+                        .stroke(LinearGradient(
+                            colors: [Color.white.opacity(0.65),
+                                     Color.white.opacity(0.15)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing),
+                                lineWidth: 0.8)
+                }
+                .frame(width: size * 0.96, height: size * 0.66)
+                .offset(y: size * 0.07)
+        }
+        .shadow(color: AppTheme.folderBlue.opacity(
+                    colorScheme == .dark ? 0.35 : 0.30),
+                radius: size * 0.09, y: 2)
+    }
+
+    // MARK: 玻璃牌（视频/字幕/文档共用底）
+
+    private func glassPlate(cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(LinearGradient(
+                colors: colorScheme == .dark
+                    ? [Color(white: 0.24), Color(white: 0.15)]
+                    : [Color.white.opacity(0.80),
+                       Color.white.opacity(0.48)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius,
+                                 style: .continuous)
+                    .stroke(LinearGradient(
+                        colors: [Color.white.opacity(
+                                    colorScheme == .dark ? 0.40 : 0.90),
+                                 Color.primary.opacity(0.10),
+                                 Color.white.opacity(
+                                    colorScheme == .dark ? 0.15 : 0.45)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing),
+                            lineWidth: 0.8)
+            }
+            .shadow(color: .black.opacity(
+                        colorScheme == .dark ? 0.40 : 0.14),
+                    radius: size * 0.09, y: 2)
+    }
+
+    private var videoIcon: some View {
+        ZStack {
+            glassPlate(cornerRadius: size * 0.16)
+                .frame(width: size * 0.96, height: size * 0.72)
+            Circle()
+                .fill(LinearGradient(
+                    colors: [AppTheme.accent.opacity(0.85),
+                             AppTheme.accent],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay {
+                    Circle().stroke(Color.white.opacity(0.45),
+                                    lineWidth: 0.8)
+                }
+                .frame(width: size * 0.42, height: size * 0.42)
+                .shadow(color: AppTheme.accent.opacity(0.35),
+                        radius: size * 0.07, y: 1)
+            Image(systemName: "play.fill")
+                .font(.system(size: size * 0.18, weight: .bold))
+                .foregroundStyle(.white)
+                .offset(x: size * 0.02)
+        }
+    }
+
+    private var subtitleIcon: some View {
+        ZStack {
+            glassPlate(cornerRadius: size * 0.16)
+                .frame(width: size * 0.80, height: size * 0.62)
+            Text("CC")
+                .font(.system(size: size * 0.30, weight: .heavy))
+                .foregroundStyle(AppTheme.accent)
+        }
+    }
+
+    private var documentIcon: some View {
+        let fold = size * 0.18
+        return ZStack {
+            glassPlate(cornerRadius: size * 0.14)
+                .frame(width: size * 0.68, height: size * 0.80)
+                .overlay(alignment: .topTrailing) {
+                    // 右上折角：淡色三角 + 折线。
+                    ZStack {
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: 0))
+                            path.addLine(to: CGPoint(x: fold, y: 0))
+                            path.addLine(to: CGPoint(x: fold, y: fold))
+                            path.closeSubpath()
+                        }
+                        .fill(Color.secondary.opacity(0.30))
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: 0))
+                            path.addLine(to: CGPoint(x: fold, y: fold))
+                        }
+                        .stroke(Color.secondary.opacity(0.55),
+                                lineWidth: 0.8)
+                    }
+                    .frame(width: fold, height: fold)
+                    .padding(.top, 1)
+                    .padding(.trailing, 1)
+                }
+            VStack(alignment: .leading, spacing: size * 0.10) {
+                ForEach(Array(([0.42, 0.42, 0.28] as [CGFloat])
+                                .enumerated()),
+                        id: \.offset) { _, fraction in
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.55))
+                        .frame(width: size * fraction,
+                               height: max(2, size * 0.045))
+                }
+            }
+            .offset(y: size * 0.06)
+        }
+    }
+}
+
+/// 玻璃复选框（多选行用）：选中为强调色填充 + 白勾 +
+/// 高光描边，未选为材质底 + 分隔线描边。纯指示器，
+/// 点击与无障碍由外层行按钮负责。
+struct GlassCheckbox: View {
+    let isOn: Bool
+    var size: CGFloat = 26
+
+    var body: some View {
+        ZStack {
+            if isOn {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [AppTheme.accent.opacity(0.85),
+                                 AppTheme.accent],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8,
+                                         style: .continuous)
+                            .stroke(LinearGradient(
+                                colors: [Color.white.opacity(0.55),
+                                         Color.white.opacity(0.15)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                                    lineWidth: 0.8)
+                    }
+                    .shadow(color: AppTheme.accent.opacity(0.35),
+                            radius: 5, y: 2)
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8,
+                                         style: .continuous)
+                            .stroke(AppTheme.separator, lineWidth: 1)
+                    }
+            }
+            if isOn {
+                Image(systemName: "checkmark")
+                    .font(.system(size: size * 0.52, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .animation(AppAnimation.quick, value: isOn)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 圆形玻璃按钮（媒体库右上排序/刷新、详情返回/更多等）。
+/// tint 指定图标色；isSelected 时图标变强调色（排序/
+/// 筛选生效态），tint 优先于 isSelected。
 struct GlassCircleButton: View {
     let systemImage: String
     var size: CGFloat = 44
     var badgeCount: Int = 0
+    var tint: Color? = nil
+    var isSelected: Bool = false
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(tint ?? (isSelected
+                                          ? AppTheme.accent : Color.primary))
                 .frame(width: size, height: size)
                 .liquidGlass(in: Circle())
                 .contentShape(Circle())
@@ -275,14 +779,15 @@ struct PressScaleButtonStyle: ButtonStyle {
             // 卡片行不再只有文字部分响应。
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? scale : 1)
+            .brightness(configuration.isPressed ? 0.04 : 0)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(AppAnimation.quick, value: configuration.isPressed)
     }
 }
 
-/// 全 App 统一液态玻璃按钮（播放页、弹窗操作等）：
-/// 胶囊玻璃材质 + 按压缩放。prominent 为强调色文字，
-/// 普通为白字（深色画面/封面上使用）。
+/// 播放页液态玻璃按钮：胶囊玻璃材质 + 按压缩放提亮。
+/// prominent 为强调色文字，普通为白字（深色画面/封面
+/// 上使用）；普通页面按钮用 GlassCapsuleButtonStyle。
 struct LiquidGlassButtonStyle: ButtonStyle {
     var prominent: Bool = false
 
@@ -292,8 +797,11 @@ struct LiquidGlassButtonStyle: ButtonStyle {
             .foregroundStyle(prominent ? Color.accentColor : Color.white)
             .padding(.vertical, 13)
             .padding(.horizontal, 20)
+            .frame(minHeight: 44)
             .liquidGlass(in: Capsule())
+            .contentShape(Capsule())
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .brightness(configuration.isPressed ? 0.04 : 0)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(AppAnimation.quick, value: configuration.isPressed)
     }
@@ -366,7 +874,9 @@ struct RatingBadge: View {
     }
 }
 
-/// 类型/信息胶囊（语义填充底，深浅色自适应）。
+/// 类型/信息胶囊（玻璃观感但走廉价路线：材质底 +
+/// 高光描边 + 微影，不用 glassEffect，网格里成批
+/// 出现也不拖滚动；深浅色自适应）。
 struct MetaCapsule: View {
     let text: String
     var count: Int?
@@ -392,11 +902,18 @@ struct MetaCapsule: View {
         .frame(maxWidth: compact ? .infinity : nil)
         .padding(.horizontal, compact ? 8 : 14)
         .padding(.vertical, compact ? 7 : 9)
-        .background(AppTheme.fillBackground, in: Capsule())
+        .background(.ultraThinMaterial, in: Capsule())
         .overlay {
-            Capsule().stroke(AppTheme.separator.opacity(0.5),
-                             lineWidth: 0.5)
+            Capsule().stroke(
+                LinearGradient(
+                    colors: [Color.primary.opacity(0.28),
+                             Color.primary.opacity(0.07),
+                             Color.primary.opacity(0.16)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing),
+                lineWidth: 0.8)
         }
+        .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
         .contentShape(Capsule())
     }
 }
@@ -442,7 +959,7 @@ struct EmptyStateView: View {
             }
             if let buttonTitle, let buttonAction {
                 Button(buttonTitle, action: buttonAction)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassCapsuleButtonStyle(kind: .primary))
                     .padding(.top, 4)
             }
         }

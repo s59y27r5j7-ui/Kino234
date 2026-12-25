@@ -92,12 +92,11 @@ struct LoginView: View {
                         resetNoticeBanner
                     }
 
-                    Picker("登录方式", selection: $method) {
-                        ForEach(LoginMethod.allCases) { method in
-                            Text(method.displayName).tag(method)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    GlassSegmentedControl(
+                        options: LoginMethod.allCases.map {
+                            (value: $0, title: $0.displayName)
+                        },
+                        selection: $method)
 
                     switch method {
                     case .qrCode:
@@ -123,7 +122,11 @@ struct LoginView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    GlassCircleButton(systemImage: "xmark",
+                                      size: 44, badgeCount: 0) {
+                        dismiss()
+                    }
+                    .accessibilityLabel("关闭")
                 }
             }
             // 登录成功自动关 sheet 回原页面（设置/网盘）；
@@ -165,7 +168,8 @@ struct LoginView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button("知道了") { resetNoticePending = false }
-                .font(.footnote.bold())
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12)
@@ -189,7 +193,8 @@ struct LoginView: View {
     /// 115 要求人工验证时的兜底按钮（不绕过验证码，去官方网页手动完成）。
     private var webFallbackButton: some View {
         Button("打开网页登录验证") { showWebLogin = true }
-            .buttonStyle(.bordered)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: false))
     }
 
     /// 失败冷却：禁用按钮数秒，防连点重试触发风控。
@@ -228,10 +233,20 @@ struct LoginView: View {
                 Text("终端")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Picker("登录终端", selection: $appTypeRaw) {
+                Picker(selection: $appTypeRaw) {
                     ForEach(LoginAppType.allCases) { type in
                         Text(type.displayName).tag(type.rawValue)
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(LoginAppType(rawValue: appTypeRaw)?
+                                .displayName ?? "选择终端")
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .glassCapsuleLabel(kind: .normal, compact: true)
                 }
                 .pickerStyle(.menu)
                 Spacer()
@@ -239,7 +254,8 @@ struct LoginView: View {
                     qrRefreshTrigger += 1
                     startCooldown($isQRRefreshCoolingDown, seconds: 5)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
                 .disabled(isQRRefreshCoolingDown)
             }
 
@@ -252,9 +268,11 @@ struct LoginView: View {
             if qrFailed {
                 HStack(spacing: 12) {
                     Button("改用密码登录") { method = .password }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .primary, compact: false))
                     Button("改用网页登录") { method = .web }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .normal, compact: false))
                 }
             }
         }
@@ -350,14 +368,22 @@ struct LoginView: View {
     private var passwordSection: some View {
         VStack(spacing: 14) {
             TextField("手机号 / 邮箱 / 115 账号", text: $account)
-                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(minHeight: 50)
+                .liquidGlass(in: RoundedRectangle(
+                    cornerRadius: 16, style: .continuous))
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .textContentType(.username)
                 .submitLabel(.next)
 
             SecureField("密码", text: $password)
-                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(minHeight: 50)
+                .liquidGlass(in: RoundedRectangle(
+                    cornerRadius: 16, style: .continuous))
                 .textContentType(.password)
                 .submitLabel(.go)
                 .onSubmit { Task { await loginWithPassword() } }
@@ -379,8 +405,8 @@ struct LoginView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .primary, compact: false))
             .disabled(account.trimmingCharacters(in: .whitespaces).isEmpty
                       || password.isEmpty
                       || isPasswordLoggingIn || isPasswordCoolingDown)
@@ -418,21 +444,30 @@ struct LoginView: View {
         VStack(spacing: 14) {
             HStack(spacing: 10) {
                 TextField("手机号", text: $phone)
-                    .textFieldStyle(.roundedBorder)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(minHeight: 50)
+                    .liquidGlass(in: RoundedRectangle(
+                        cornerRadius: 16, style: .continuous))
                     .keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
                     .autocorrectionDisabled()
                 Button(sendSMSButtonTitle) {
                     Task { await sendSMSCode() }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: false))
                 .disabled(isSendingSMS || smsCountdown > 0
                           || !Pan115Client.isPlausiblePhone(
                                 Pan115Client.normalizedPhone(phone)))
             }
 
             TextField("短信验证码", text: $smsCode)
-                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(minHeight: 50)
+                .liquidGlass(in: RoundedRectangle(
+                    cornerRadius: 16, style: .continuous))
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .autocorrectionDisabled()
@@ -454,8 +489,8 @@ struct LoginView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .primary, compact: false))
             .disabled(smsCode.count < 4 || isSMSLoggingIn || isSMSCoolingDown
                       || !Pan115Client.isPlausiblePhone(
                             Pan115Client.normalizedPhone(phone)))
@@ -537,8 +572,8 @@ struct LoginView: View {
                 Text("打开 115 官方登录页")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .primary, compact: false))
         }
         .padding(.top, 8)
     }
@@ -556,8 +591,8 @@ struct LoginView: View {
             Button(javDBLoggedIn ? "查看" : "登录") {
                 showJavDBLogin = true
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: true))
         }
     }
 }

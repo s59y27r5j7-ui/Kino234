@@ -177,15 +177,10 @@ struct DetailView: View {
                                      ? (store.pan115CoverReadStage
                                         ?? "正在截取高清帧…")
                                      : "截高清帧作封面")
-                                    .font(.system(size: 16,
-                                                  weight: .semibold))
                             }
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .liquidGlass(in: Capsule())
                         }
-                        .buttonStyle(PressScaleButtonStyle(scale: 0.98))
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .normal, compact: false))
                         .disabled(isReadingPan115Cover || isSettingCover)
                         if let pan115CoverMessage {
                             Text(pan115CoverMessage)
@@ -240,7 +235,7 @@ struct DetailView: View {
             Image(systemName: systemImage)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
+                .frame(width: 44, height: 44)
                 .playerLiquidGlass(in: Circle())
                 .contentShape(Circle())
         }
@@ -285,7 +280,7 @@ struct DetailView: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
+                .frame(width: 44, height: 44)
                 .playerLiquidGlass(in: Circle())
                 .contentShape(Circle())
         }
@@ -381,7 +376,7 @@ struct DetailView: View {
 
     // MARK: 播放
 
-    /// 白色大播放钮（深色下白底黑字，浅色下反色）+ 上次进度。
+    /// 主玻璃胶囊播放钮（全宽）+ 上次进度。
     @ViewBuilder
     private var playSection: some View {
         let progress = store.progress(for: current.id)
@@ -397,21 +392,14 @@ struct DetailView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "play.fill")
-                        .font(.system(size: 17, weight: .semibold))
                     Text(progress == nil ? "播放" : "继续播放")
-                        .font(.system(size: 18, weight: .semibold))
                 }
-                .foregroundStyle(Color(.systemBackground))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(Color.primary,
-                            in: RoundedRectangle(cornerRadius: 12,
-                                                 style: .continuous))
+                .frame(maxWidth: .infinity, minHeight: 30)
                 .hitRect()
             }
-            .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .primary, compact: false))
             .disabled(current.files.isEmpty)
-            .opacity(current.files.isEmpty ? 0.45 : 1)
 
             if let progress {
                 VStack(alignment: .leading, spacing: 6) {
@@ -426,10 +414,13 @@ struct DetailView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("清除进度") {
+                        Button {
                             store.clearProgress(code: current.id)
+                        } label: {
+                            Text("清除进度").frame(minHeight: 28)
                         }
-                        .font(.footnote)
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .normal, compact: true))
                     }
                 }
             }
@@ -647,7 +638,8 @@ struct DetailView: View {
             }
             if !current.manuallyMatched {
                 Button("重新刮削") { store.retryScraping() }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .normal, compact: false))
                     .disabled(store.isScraping || store.isScanning)
             }
         }
@@ -659,15 +651,11 @@ struct DetailView: View {
             Text("网盘文件（\(current.files.count)）")
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(.primary)
-            VStack(spacing: 0) {
-                ForEach(Array(current.files.enumerated()),
-                        id: \.element.id) { index, file in
-                    if index > 0 { Divider().padding(.leading, 52) }
+            VStack(spacing: 10) {
+                ForEach(current.files) { file in
                     fileRow(file)
-                    subtitleRows(file)
                 }
             }
-            .surfaceCard()
         }
     }
 
@@ -675,32 +663,34 @@ struct DetailView: View {
         Button {
             playbackRequest = PlaybackRequest(code: current.id, file: file)
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "play.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file.name)
-                        .font(.footnote)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Text(file.isPlayableByAVPlayer
-                         ? "原画直连播放"
-                         : ".\(file.fileExtension) · VLC 内核原画播放")
-                        .font(.caption2)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name)
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(file.isPlayableByAVPlayer
+                             ? "原画直连播放"
+                             : ".\(file.fileExtension) · VLC 内核原画播放")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Text(file.sizeText)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 8)
-                Text(file.sizeText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                subtitleRows(file)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassRowButtonStyle())
     }
 
     /// 网盘文件行下显示字幕原文件名：导入时同名匹配到的
@@ -738,10 +728,8 @@ struct DetailView: View {
                 .multilineTextAlignment(.leading)
             Spacer(minLength: 0)
         }
-        // 与上方原文件名左对齐（14 边距 + 播放图标 + 间距）。
-        .padding(.leading, 50)
-        .padding(.trailing, 14)
-        .padding(.bottom, 10)
+        // 与上方原文件名左对齐（播放图标 + 间距）。
+        .padding(.leading, 34)
     }
 
     /// 主封面来源选择：刮削封面，或某个文件在 115 生成的封面。
@@ -814,9 +802,8 @@ struct DetailView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(14)
                 .frame(maxWidth: .infinity)
-                .surfaceCard()
+                .glassRowLabel()
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle(scale: 0.99))
@@ -847,10 +834,8 @@ struct DetailView: View {
                         .font(.system(size: 15, weight: .semibold))
                     Spacer()
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
                 .frame(maxWidth: .infinity)
-                .surfaceCard()
+                .glassRowLabel()
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle(scale: 0.99))
@@ -923,9 +908,8 @@ struct DetailView: View {
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(Color.accentColor)
-            .padding(16)
             .frame(maxWidth: .infinity)
-            .surfaceCard()
+            .glassRowLabel()
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.99))
@@ -1072,9 +1056,8 @@ struct CoverPreviewView: View {
                                 .font(.system(size: 16,
                                               weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .background(.white.opacity(0.18),
-                                            in: Circle())
+                                .frame(width: 44, height: 44)
+                                .playerLiquidGlass(in: Circle())
                                 .contentShape(Circle())
                         }
                         .accessibilityLabel("关闭预览")

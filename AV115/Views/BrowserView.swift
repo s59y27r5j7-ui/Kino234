@@ -97,7 +97,7 @@ struct BrowserView: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .liquidGlass(in: Circle())
                         .contentShape(Circle())
                 }
@@ -105,7 +105,7 @@ struct BrowserView: View {
             }
             Group {
             if !store.isLoggedIn {
-                EmptyStateView(
+                glassEmptyState(
                     systemImage: "cloud.slash",
                     title: "未登录 115",
                     message: "登录后才能浏览网盘、导入和播放。本地媒体库与封面不受影响，可先去媒体库看已导入的影片。",
@@ -119,7 +119,7 @@ struct BrowserView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let loadError, items.isEmpty {
-                EmptyStateView(
+                glassEmptyState(
                     systemImage: "exclamationmark.triangle",
                     title: "加载失败",
                     message: loadError,
@@ -195,6 +195,37 @@ struct BrowserView: View {
         }
     }
 
+    /// 空状态（未登录/加载失败）：版式同 EmptyStateView，
+    /// 按钮改主玻璃胶囊（EmptyStateView 的按钮样式在
+    /// GlassStyle.swift，不在本页改动范围）。
+    private func glassEmptyState(systemImage: String,
+                                 title: String,
+                                 message: String,
+                                 buttonTitle: String,
+                                 buttonAction: @escaping () -> Void)
+        -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: systemImage)
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.primary)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button(buttonTitle, action: buttonAction)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .primary, compact: false))
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 36)
+        .padding(.vertical, 48)
+        .transition(.opacity)
+    }
+
     private func startImport(mode: ImportMode) {
         let selections = Array(store.importSelection.values)
         didStartImport = true
@@ -239,7 +270,7 @@ struct BrowserView: View {
                 } label: {
                     rowContent(for: item)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle(scale: 0.99))
             } else {
                 rowContent(for: item)
             }
@@ -252,16 +283,12 @@ struct BrowserView: View {
 
     private func rowContent(for item: DriveItem) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: item.isDirectory
-                  ? "folder.fill"
-                  : (item.isVideo ? "film.fill"
-                     : (item.isSubtitle
-                        ? "captions.bubble.fill" : "doc.fill")))
-                .font(.system(size: 34))
-                .foregroundStyle(item.isDirectory
-                                 ? AppTheme.folderBlue
-                                 : Color.secondary)
-                .frame(width: 44)
+            GlassFileIcon(kind: item.isDirectory
+                          ? .folder
+                          : (item.isVideo ? .video
+                             : (item.isSubtitle
+                                ? .subtitle : .document)),
+                          size: 44)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 7) {
                     Text(item.name)
@@ -308,11 +335,8 @@ struct BrowserView: View {
         return Button {
             store.toggleImportSelection(item)
         } label: {
-            Image(systemName: selected ? "checkmark.square.fill" : "square")
-                .font(.system(size: 25))
-                .foregroundStyle(selected ? Color.accentColor
-                                 : Color.secondary)
-                .frame(width: 38, height: 38)
+            GlassCheckbox(isOn: selected, size: 26)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -333,7 +357,10 @@ struct BrowserView: View {
             } label: {
                 Label(debugCopied ? "已复制" : "复制调试信息",
                       systemImage: debugCopied ? "checkmark" : "doc.on.doc")
+                    .frame(minHeight: 28)
             }
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: true))
         }
     }
 
@@ -366,8 +393,13 @@ struct BrowserView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                     Spacer()
-                    Button("取消", role: .destructive) { store.cancelWork() }
-                        .font(.footnote)
+                    Button(role: .destructive) {
+                        store.cancelWork()
+                    } label: {
+                        Text("取消").frame(minHeight: 28)
+                    }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .destructive, compact: true))
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -380,8 +412,13 @@ struct BrowserView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                     Spacer()
-                    Button("查看媒体库") { store.selectedTab = 0 }
-                        .font(.footnote.bold())
+                    Button {
+                        store.selectedTab = 0
+                    } label: {
+                        Text("查看媒体库").frame(minHeight: 28)
+                    }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .normal, compact: true))
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -409,15 +446,9 @@ struct BrowserView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 14)
-                .frame(height: 52)
-                .background(AppTheme.cardBackground,
-                            in: RoundedRectangle(cornerRadius: 12,
-                                                 style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(AppTheme.separator.opacity(0.5),
-                                lineWidth: 0.5)
-                }
+                .padding(.vertical, 14)
+                .liquidGlass(in: RoundedRectangle(
+                    cornerRadius: 14, style: .continuous))
 
                 Button {
                     // 导入前整批选一次模式：刮削还是截帧。
@@ -425,11 +456,10 @@ struct BrowserView: View {
                 } label: {
                     Text(selectionCount > 0
                          ? "导入（\(selectionCount)）" : "导入")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(minWidth: 76)
-                        .frame(height: 52)
+                        .frame(minWidth: 64, minHeight: 28)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .primary, compact: false))
                 .disabled(selectionCount == 0 || isBusy)
             }
             .padding(.horizontal, 16)

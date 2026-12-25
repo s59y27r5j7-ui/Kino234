@@ -123,6 +123,8 @@ struct MatchEditView: View {
                     } label: {
                         Label("按此番号重新刮削", systemImage: "arrow.clockwise")
                     }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .primary, compact: false))
                     .disabled(isWorking || trimmedCode.isEmpty)
                     Text("走全部数据源兜底链，严格匹配此番号；刮削成功后"
                          + "标记为手动匹配，重新扫描不会被覆盖。")
@@ -142,6 +144,8 @@ struct MatchEditView: View {
                     } label: {
                         Label("保存手动匹配", systemImage: "checkmark.circle")
                     }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .primary, compact: false))
                     .disabled(isWorking || trimmedCode.isEmpty)
                     Text("封面 URL 填写后会先下载校验再缓存；留空则沿用"
                          + "原封面。没有封面的条目先留在失败列表，"
@@ -226,6 +230,8 @@ struct MatchEditView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .normal, compact: true))
                         .disabled(isWorking)
                 }
             }
@@ -261,8 +267,15 @@ struct MatchEditView: View {
                                 .lineLimit(1)
                             Spacer()
                         }
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        .glassRowLabel()
                         .hitRect()
                     }
+                    .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(
+                        top: 4, leading: 16, bottom: 4, trailing: 16))
                     .disabled(isWorking)
                 }
             }
@@ -272,6 +285,8 @@ struct MatchEditView: View {
                 Label("选择要合并到的影片",
                       systemImage: "arrow.triangle.merge")
             }
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: false))
             .disabled(isWorking || mergeFile == nil)
             Text("把当前视频文件合并到媒体库已有的那部影片，"
                  + "字幕跟着过去，目标影片信息和封面不动。"
@@ -347,6 +362,7 @@ struct MatchEditView: View {
             } label: {
                 HStack {
                     Text("刮削封面")
+                        .foregroundStyle(.primary)
                     Spacer()
                     if current.preferredPan115CoverFileID == nil
                         && !current.usesFrameCover {
@@ -354,7 +370,14 @@ struct MatchEditView: View {
                             .foregroundStyle(Color.accentColor)
                     }
                 }
+                .frame(maxWidth: .infinity, minHeight: 28)
+                .glassRowLabel()
+                .hitRect()
             }
+            .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(
+                top: 4, leading: 16, bottom: 4, trailing: 16))
             .disabled(isWorking || isSettingCover)
             ForEach(panFiles) { file in
                 Button {
@@ -384,7 +407,14 @@ struct MatchEditView: View {
                                 .foregroundStyle(Color.accentColor)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassRowLabel()
+                    .hitRect()
                 }
+                .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(
+                    top: 4, leading: 16, bottom: 4, trailing: 16))
                 .disabled(isWorking || isSettingCover)
             }
             if current.usesFrameCover {
@@ -421,8 +451,12 @@ struct MatchEditView: View {
                          ? (store.pan115CoverReadStage
                             ?? "正在从 115 读取封面…")
                          : "从 115 读取封面")
+                        .lineLimit(2)
                 }
+                .frame(minHeight: 28)
             }
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: true))
             .disabled(isWorking || isSettingCover
                       || isReadingPan115Cover)
             if let pan115CoverMessage {
@@ -605,9 +639,19 @@ struct MergeTargetPickerView: View {
                             Text("\(entry.files.count) 个文件")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        .glassRowLabel()
                         .hitRect()
                     }
+                    .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(
+                        top: 4, leading: 16, bottom: 4, trailing: 16))
                     .disabled(isWorking)
                 }
                 if candidates.count > 300 {
@@ -633,6 +677,8 @@ struct MergeTargetPickerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .normal, compact: true))
                         .disabled(isWorking)
                 }
             }

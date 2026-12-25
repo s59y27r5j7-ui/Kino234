@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 媒体库首页：大标题 + 右上圆钮（排序/刷新/失败），
+/// 媒体库首页：大标题 + 右上圆钮（搜索/排序/刷新），
 /// 最近观看大卡横滑、识别影片横滑海报（评分角标 + 番号标题）、
 /// 类型分类胶囊。女优分类在底部「女优」标签，只按主演女优。
 /// 「识别影片」只放已识别（刮削成功且非文件名兜底）且未被
@@ -26,19 +26,15 @@ struct LibraryView: View {
         let identifiedEntries = store.identifiedEntries
         let watching = store.continueWatching
         let groups = store.genreGroups
-        // 失败数只算一次向下传：此前 header 每次渲染都全量
-        // 过滤 failedEntries。
-        let failedCount = store.failedEntries.count
-            + store.unrecognizedFiles.count
         return NavigationStack {
             Group {
                 if visibleEntries.isEmpty && identifiedEntries.isEmpty {
-                    emptyState(failedCount: failedCount)
+                    emptyState
                 } else {
                     GeometryReader { geometry in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 30) {
-                                header(failedCount: failedCount)
+                                header
                                 progressBanner
                                 if !watching.isEmpty {
                                     continueWatchingSection(
@@ -67,14 +63,17 @@ struct LibraryView: View {
 
     // MARK: 头部
 
-    private func header(failedCount: Int) -> some View {
+    private var header: some View {
         HStack(alignment: .center, spacing: 10) {
             Text("媒体库")
                 .font(.system(size: 34, weight: .bold))
                 .foregroundStyle(.primary)
             Spacer()
             NavigationLink {
-                SearchView(embedded: true)
+                // 搜索结果跟随首页排序（与识别影片行/内页
+                // 同一绑定），搜索页不设自己的排序。
+                SearchView(embedded: true,
+                           sharedSortOrder: $sortOrder)
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 17, weight: .semibold))
@@ -114,29 +113,6 @@ struct LibraryView: View {
             .disabled(store.isScanning || store.isScraping)
             .opacity(store.isScanning || store.isScraping ? 0.45 : 1)
             .accessibilityLabel("刷新刮削")
-            NavigationLink {
-                FailedListView(embedded: true)
-            } label: {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .liquidGlass(in: Circle())
-                    .contentShape(Circle())
-                    .overlay(alignment: .topTrailing) {
-                        if failedCount > 0 {
-                            Text("\(failedCount)")
-                                .font(.caption2.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(.red))
-                                .offset(x: 4, y: -4)
-                        }
-                    }
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            .accessibilityLabel("刮削失败与未识别")
         }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
@@ -153,7 +129,8 @@ struct LibraryView: View {
                     .lineLimit(2)
                 Spacer()
                 Button("取消", role: .destructive) { store.cancelWork() }
-                    .font(.footnote)
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .destructive, compact: true))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -168,9 +145,9 @@ struct LibraryView: View {
         }
     }
 
-    private func emptyState(failedCount: Int) -> some View {
+    private var emptyState: some View {
         VStack(alignment: .leading, spacing: 24) {
-            header(failedCount: failedCount)
+            header
             progressBanner
             Spacer()
             EmptyStateView(
@@ -179,7 +156,7 @@ struct LibraryView: View {
                     ? "媒体库是空的" : "暂无刮削成功的影片",
                 message: store.entries.isEmpty
                     ? "去「网盘」页勾选文件夹或视频，点「导入」即可增量导入并自动刮削。"
-                    : "只有封面、番号、信息全部一致且刮削成功的影片才显示在这里；未达标的点右上角失败入口处理。",
+                    : "只有封面、番号、信息全部一致且刮削成功的影片才显示在这里；未达标的影片可在「未归类」里查看处理。",
                 buttonTitle: "去选择目录",
                 buttonAction: { store.selectedTab = 2 })
             Spacer()
@@ -628,7 +605,10 @@ struct TagCapsuleGrid: View {
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
         .frame(height: 52)
-        .background(background, in: Capsule())
+        // 玻璃胶囊底 + 极淡的原色染色：MKV/ISO/类型
+        // 靠文字色与淡染色区分，等宽等高不变。
+        .background(background.opacity(0.45), in: Capsule())
+        .liquidGlass(in: Capsule())
         .contentShape(Capsule())
     }
 }
@@ -649,7 +629,6 @@ enum EntryGridMoveMode: Equatable {
 struct EntryGridView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let entries: [LibraryEntry]
     var moveMode: EntryGridMoveMode = .none
@@ -761,23 +740,19 @@ struct EntryGridView: View {
                             exitSelection()
                         }
                     }
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .hitRect()
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .normal, compact: false))
                 } else {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 8) {
                         Button("选择") {
                             withAnimation(AppAnimation.standard) {
                                 isSelecting = true
                                 selectedCodes = []
                             }
                         }
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .hitRect()
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .normal, compact: false))
                         .disabled(displayed.isEmpty || !canDelete)
-                        .opacity(displayed.isEmpty || !canDelete
-                                 ? 0.45 : 1)
                         if showsSortMenu {
                             Menu {
                                 ForEach(
@@ -799,15 +774,20 @@ struct EntryGridView: View {
                                     }
                                 }
                             } label: {
-                                Image(
-                                    systemName:
-                                        "arrow.up.arrow.down")
-                                    .font(.system(
-                                        size: 16,
-                                        weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 44, height: 44)
-                                    .hitRect()
+                                HStack(spacing: 4) {
+                                    Image(
+                                        systemName:
+                                            "arrow.up.arrow.down")
+                                        .font(.system(
+                                            size: 15,
+                                            weight: .semibold))
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(
+                                            size: 11,
+                                            weight: .semibold))
+                                }
+                                .glassCapsuleLabel(
+                                    kind: .normal, compact: false)
                             }
                             .accessibilityLabel("排序")
                         }
@@ -974,22 +954,13 @@ struct EntryGridView: View {
                 } label: {
                     Label("新建子文件夹",
                           systemImage: "folder.badge.plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .liquidGlass(in: Capsule())
-                        .contentShape(Capsule())
                 }
-                .buttonStyle(PressScaleButtonStyle())
-                .foregroundStyle(.primary)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
             }
             if !children.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(children.enumerated()),
-                            id: \.element.id) { index, folder in
-                        if index > 0 {
-                            Divider().padding(.leading, 58)
-                        }
+                VStack(spacing: 8) {
+                    ForEach(children) { folder in
                         NavigationLink {
                             EntryGridView(
                                 title: folder.name,
@@ -1001,11 +972,8 @@ struct EntryGridView: View {
                                     "folder:\(folder.id)")
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 22))
-                                    .foregroundStyle(
-                                        AppTheme.folderBlue)
-                                    .frame(width: 34)
+                                GlassFileIcon(kind: .folder,
+                                              size: 40)
                                 Text(folder.name)
                                     .font(.system(
                                         size: 17, weight: .medium))
@@ -1019,11 +987,10 @@ struct EntryGridView: View {
                                     .font(.caption.bold())
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                            .contentShape(Rectangle())
+                            .glassRowLabel()
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScaleButtonStyle(
+                            scale: 0.99))
                         .contextMenu {
                             Button {
                                 renameSubfolderText = folder.name
@@ -1041,7 +1008,6 @@ struct EntryGridView: View {
                         }
                     }
                 }
-                .groupedCard()
             }
         }
         .padding(.horizontal, AppTheme.pagePadding)
@@ -1105,13 +1071,7 @@ struct EntryGridView: View {
                           coverRevision: store.coverRevision)
             .equatable()
             .overlay(alignment: .topTrailing) {
-                Image(systemName: selected
-                      ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(selected
-                                     ? Color.accentColor : .white)
-                    .background(Circle().fill(
-                        Color.black.opacity(selected ? 0 : 0.35)))
+                GlassCheckbox(isOn: selected, size: 26)
                     .padding(6)
                     .allowsHitTesting(false)
             }
@@ -1138,13 +1098,10 @@ struct EntryGridView: View {
                     selectedCodes = allSelected
                         ? [] : Set(displayed.map { $0.id })
                 }
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 76, alignment: .leading)
-                .frame(minHeight: 32)
-                .contentShape(Rectangle())
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: allSelected ? .selected : .normal,
+                    compact: true))
                 .disabled(displayed.isEmpty)
-                .opacity(displayed.isEmpty ? 0.45 : 1)
 
                 Spacer(minLength: 0)
 
@@ -1161,13 +1118,10 @@ struct EntryGridView: View {
                         exitSelection()
                     }
                 }
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 76, alignment: .trailing)
-                .frame(minHeight: 32)
-                .contentShape(Rectangle())
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 2)
 
             HStack(spacing: 8) {
                 selectionPillButton(
@@ -1195,54 +1149,34 @@ struct EntryGridView: View {
         }
         .padding(12)
         .frame(maxWidth: 760)
-        .background(.regularMaterial, in: panelShape)
-        .overlay {
-            panelShape.stroke(AppTheme.separator.opacity(0.45),
-                              lineWidth: 0.5)
-        }
-        .shadow(color: .black.opacity(0.14), radius: 18, y: 6)
+        .liquidGlass(in: panelShape)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
     }
 
-    /// 多选栏胶囊按钮：等宽等高（52）、全圆角，图标+
-    /// 文字居中留足边距；纯色实底随系统深浅色切换
-    /// （浅色浅灰、深色 #2C2C2E，删除红 tint）。
+    /// 多选栏胶囊按钮：等宽玻璃胶囊，图标+文字居中；
+    /// 删除为 destructive（红字玻璃），其余普通玻璃。
     private func selectionPillButton(
         title: String, systemImage: String,
         disabled: Bool, destructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let dark = colorScheme == .dark
-        let background: Color = destructive
-            ? (dark
-                ? Color(red: 0.24, green: 0.10, blue: 0.09)
-                : Color(red: 1.0, green: 0.91, blue: 0.91))
-            : (dark
-                ? Color(red: 0.17, green: 0.17, blue: 0.18)
-                : Color(uiColor: .systemGray6))
-        return Button(role: destructive ? .destructive : nil,
+        Button(role: destructive ? .destructive : nil,
                       action: action) {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 16, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 15.5, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .foregroundStyle(destructive ? Color.red
-                             : Color.accentColor)
-            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background(background, in: Capsule())
-            .contentShape(Capsule())
+            .frame(minHeight: 28)
         }
-        .buttonStyle(PressScaleButtonStyle(scale: 0.98))
+        .buttonStyle(GlassCapsuleButtonStyle(
+            kind: destructive ? .destructive : .normal,
+            compact: false))
         .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
     }
 
     /// 批量移动目标选择：未归类各文件夹 + 新建文件夹；
@@ -1359,17 +1293,12 @@ struct BatchFrameCoverBar: View {
                       ? "正在批量截高清帧…"
                       : "批量截高清帧封面",
                       systemImage: "photo.on.rectangle.angled")
-                    .font(.system(size: 16, weight: .semibold))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .liquidGlass(in: RoundedRectangle(
-                        cornerRadius: 16, style: .continuous))
-                    .hitRect()
+                    .frame(minHeight: 28)
             }
-            .buttonStyle(PressScaleButtonStyle())
-            .foregroundStyle(.primary)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .primary, compact: false))
             .disabled(store.isBatchFrameCoverRunning)
-            .opacity(store.isBatchFrameCoverRunning ? 0.55 : 1)
             if let text = store.batchFrameCoverProgressText {
                 HStack(spacing: 8) {
                     if store.isBatchFrameCoverRunning {
@@ -1384,7 +1313,8 @@ struct BatchFrameCoverBar: View {
                         Button("取消", role: .destructive) {
                             store.cancelBatchFrameCovers()
                         }
-                        .font(.footnote)
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .destructive, compact: true))
                     }
                 }
             }
@@ -1525,14 +1455,9 @@ struct UncategorizedView: View {
                 showCreateFolder = true
             } label: {
                 Label("新建文件夹", systemImage: "folder.badge.plus")
-                    .font(.system(size: 15, weight: .semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .liquidGlass(in: Capsule())
-                    .contentShape(Capsule())
             }
-            .buttonStyle(PressScaleButtonStyle())
-            .foregroundStyle(.primary)
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: false))
         }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
@@ -1545,12 +1470,8 @@ struct UncategorizedView: View {
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, AppTheme.pagePadding)
-            VStack(spacing: 0) {
-                ForEach(Array(folders.enumerated()),
-                        id: \.element.id) { index, folder in
-                    if index > 0 {
-                        Divider().padding(.leading, 58)
-                    }
+            VStack(spacing: 8) {
+                ForEach(folders) { folder in
                     NavigationLink {
                         EntryGridView(
                             title: folder.name,
@@ -1561,10 +1482,7 @@ struct UncategorizedView: View {
                                 "folder:\(folder.id)")
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "folder.fill")
-                                .font(.system(size: 22))
-                                .foregroundStyle(AppTheme.folderBlue)
-                                .frame(width: 34)
+                            GlassFileIcon(kind: .folder, size: 40)
                             Text(folder.name)
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundStyle(.primary)
@@ -1577,11 +1495,9 @@ struct UncategorizedView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
+                        .glassRowLabel()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle(scale: 0.99))
                     .contextMenu {
                         Button {
                             subfolderName = ""
@@ -1604,7 +1520,6 @@ struct UncategorizedView: View {
                     }
                 }
             }
-            .groupedCard()
             .padding(.horizontal, AppTheme.pagePadding)
         }
     }
@@ -1654,7 +1569,17 @@ struct SearchView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     var embedded: Bool = false
+    /// 与媒体库首页共用的排序绑定（首页搜索入口传入）：
+    /// 搜索结果跟随首页排序立即重排，本页不设排序菜单。
+    /// 为 nil 时（独立打开）读持久化的 library-home。
+    var sharedSortOrder: Binding<LibrarySortOrder>? = nil
     @State private var searchText = ""
+    @State private var fallbackSortOrder: LibrarySortOrder =
+        LibrarySortOrder.persisted(key: "library-home")
+
+    private var currentSortOrder: LibrarySortOrder {
+        sharedSortOrder?.wrappedValue ?? fallbackSortOrder
+    }
 
     // 自适应列数同 EntryGridView，iPad regular 更大封面。
     private var columns: [GridItem] {
@@ -1665,8 +1590,10 @@ struct SearchView: View {
     private var filtered: [LibraryEntry] {
         let keyword = searchText.trimmingCharacters(in: .whitespaces)
         let visibleEntries = store.visibleEntries
-        guard !keyword.isEmpty else { return visibleEntries }
-        return visibleEntries.filter { entry in
+        guard !keyword.isEmpty else {
+            return currentSortOrder.sorted(visibleEntries)
+        }
+        return currentSortOrder.sorted(visibleEntries.filter { entry in
             entry.code.localizedCaseInsensitiveContains(keyword)
                 || entry.displayTitle.localizedCaseInsensitiveContains(keyword)
                 || (entry.effectiveLeadActress?
@@ -1676,7 +1603,7 @@ struct SearchView: View {
                 || (entry.metadata?.tags.contains {
                     $0.localizedCaseInsensitiveContains(keyword)
                 } ?? false)
-        }
+        })
     }
 
     var body: some View {
@@ -1702,17 +1629,13 @@ struct SearchView: View {
                     .foregroundStyle(.primary)
                     .autocorrectionDisabled()
                 if !searchText.isEmpty {
-                    Button {
+                    GlassCircleButton(systemImage: "xmark",
+                                      size: 32) {
                         withAnimation(AppAnimation.fade) {
                             searchText = ""
                         }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 32, height: 32)
-                            .hitRect()
                     }
-                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索")
                 }
             }
             .padding(.horizontal, 14)
@@ -1754,13 +1677,22 @@ struct SearchView: View {
         }
         .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            // 独立打开（无首页绑定）时按持久化的首页
+            // 排序；有绑定时直接跟随首页当前选择。
+            if sharedSortOrder == nil {
+                fallbackSortOrder = LibrarySortOrder.persisted(
+                    key: "library-home")
+            }
+        }
     }
 }
 
 // MARK: - 失败列表
 
-/// 刮削失败 + 未识别番号文件。入口在媒体库右上角（带角标）。
-/// 可重试全部、逐条修改匹配；embedded 时由外层导航栈承载。
+/// 刮削失败 + 未识别番号文件（媒体库首页已无入口，
+/// 本页保留备用）。可重试全部、逐条修改匹配；
+/// embedded 时由外层导航栈承载。
 struct FailedListView: View {
     @EnvironmentObject private var store: LibraryStore
     var embedded: Bool = false
@@ -1848,12 +1780,9 @@ struct FailedListView: View {
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.red)
-            .padding(16)
             .frame(maxWidth: .infinity)
-            .groupedCard()
-            .contentShape(Rectangle())
         }
-        .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+        .buttonStyle(GlassRowButtonStyle())
         .disabled(store.isScraping || store.isScanning)
     }
 
@@ -1876,12 +1805,9 @@ struct FailedListView: View {
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.primary)
-            .padding(16)
             .frame(maxWidth: .infinity)
-            .groupedCard()
-            .contentShape(Rectangle())
         }
-        .buttonStyle(PressScaleButtonStyle(scale: 0.99))
+        .buttonStyle(GlassRowButtonStyle())
         .disabled(store.isScraping || store.isScanning)
     }
 
@@ -1922,14 +1848,16 @@ struct FailedListView: View {
                     DetailView(entry: entry)
                 } label: {
                     HStack(spacing: 2) {
-                        Text("详情").font(.footnote)
+                        Text("详情")
+                            .font(.system(size: 14,
+                                          weight: .semibold))
                         Image(systemName: "chevron.right")
                             .font(.caption2.bold())
                     }
-                    .frame(minWidth: 56, minHeight: 36)
-                    .hitRect()
+                    .glassCapsuleLabel(kind: .normal,
+                                       compact: true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
             }
             Text(failureReason(entry))
                 .font(.footnote)
@@ -1941,9 +1869,8 @@ struct FailedListView: View {
                     .lineLimit(1)
             }
             Button("修改匹配") { matchTarget = .entry(entry) }
-                .font(.footnote)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
                 .padding(.top, 2)
         }
         .padding(16)
@@ -1981,9 +1908,8 @@ struct FailedListView: View {
                         Button("修改匹配") {
                             matchTarget = .unrecognized(file)
                         }
-                        .font(.footnote)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(GlassCapsuleButtonStyle(
+                            kind: .normal, compact: true))
                         .padding(.top, 2)
                     }
                     .padding(16)
@@ -2129,8 +2055,12 @@ struct ActressGridView: View {
     @State private var editorTarget: ActressAvatarEditTarget?
     /// 长按批量补封面的待确认计划（按封面缓存判定）。
     @State private var batchCoverPlan: ActressBatchCoverPlan?
-    /// 长按「核对影片」双屏页目标。
+    /// 长按「核对影片」双屏页目标。用 overlay 呈现
+    /// （不用 sheet：sheet 定不住、会被拖走）；收起时
+    /// 只剩悬浮胶囊，底层演员页照常操作，核对页的
+    /// 路径/勾选/排序/滚动都保留。
     @State private var checkTarget: ActressCheckTarget?
+    @State private var checkCollapsed = false
 
     // 自适应列数：iPad regular 头像更大，头像保持 1:1。
     private var columns: [GridItem] {
@@ -2156,12 +2086,11 @@ struct ActressGridView: View {
     /// 女优 | 女演员分段：预览图位置在标题下方，
     /// 手机全宽、iPad 限宽居左，不拉满大屏。
     private var categoryPicker: some View {
-        Picker("演员分类", selection: $selectedCategory) {
-            ForEach(ActressProfileCategory.allCases) { category in
-                Text(category.title).tag(category)
-            }
-        }
-        .pickerStyle(.segmented)
+        GlassSegmentedControl(
+            options: ActressProfileCategory.allCases.map {
+                (value: $0, title: $0.title)
+            },
+            selection: $selectedCategory)
         .frame(maxWidth: 420)
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 12)
@@ -2193,8 +2122,11 @@ struct ActressGridView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
                     Spacer(minLength: 8)
-                    Button("取消") { store.cancelWork() }
-                        .font(.system(size: 14, weight: .semibold))
+                    Button("取消", role: .destructive) {
+                        store.cancelWork()
+                    }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .destructive, compact: true))
                 }
                 .padding(.horizontal, AppTheme.pagePadding)
                 .padding(.top, 10)
@@ -2259,12 +2191,27 @@ struct ActressGridView: View {
         .toolbar(.hidden, for: .navigationBar)
         .animation(AppAnimation.standard, value: showSearch)
         .animation(AppAnimation.standard, value: selectedCategory)
-        .sheet(item: $checkTarget) { target in
-            ActressCheckView(actressName: target.name)
+        // 核对影片 overlay：展开时盖住本页；收起时只剩
+        // 悬浮胶囊可点（核对页内部保证无全屏热区），
+        // 本页滚动/点按/搜索/分类照常。id 按演员名，
+        // 换演员重新打开是全新路径与勾选，不串上一位。
+        .overlay {
+            if let target = checkTarget {
+                ActressCheckView(
+                    actressName: target.name,
+                    isCollapsed: $checkCollapsed,
+                    onExit: {
+                        checkTarget = nil
+                        checkCollapsed = false
+                    })
                 .environmentObject(store)
-                .liquidGlassSheet()
-                .presentationDetents([.large])
+                .id(target.name)
+                .transition(.opacity.combined(
+                    with: .move(edge: .bottom)))
+            }
         }
+        .animation(AppAnimation.standard,
+                   value: checkTarget?.id)
         .sheet(item: $editorTarget) { target in
             ActressAvatarEditorView(target: target)
                 .environmentObject(store)
@@ -2326,6 +2273,7 @@ struct ActressGridView: View {
         _ group: (value: String, entries: [LibraryEntry])
     ) -> some View {
         Button {
+            checkCollapsed = false
             checkTarget = ActressCheckTarget(name: group.value)
         } label: {
             Label("核对影片", systemImage: "rectangle.split.1x2")
@@ -2395,15 +2343,13 @@ struct ActressGridView: View {
                 classifyTarget = nil
                 store.cancelClassification()
             }
-            .font(.system(size: 15, weight: .semibold))
-            .frame(minWidth: 44, minHeight: 44)
-            .hitRect()
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: true))
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(AppTheme.fillBackground,
-                    in: RoundedRectangle(cornerRadius: 16,
-                                         style: .continuous))
+        .padding(.vertical, 8)
+        .liquidGlass(in: RoundedRectangle(
+            cornerRadius: 16, style: .continuous))
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 12)
         .confirmationDialog(
@@ -2489,7 +2435,8 @@ struct ActressGridView: View {
                 .foregroundStyle(.primary)
             Spacer()
             GlassCircleButton(systemImage: showSearch
-                              ? "xmark" : "magnifyingglass") {
+                              ? "xmark" : "magnifyingglass",
+                              isSelected: showSearch) {
                 withAnimation(AppAnimation.fade) {
                     showSearch.toggle()
                     if !showSearch { searchText = "" }
@@ -2509,13 +2456,11 @@ struct ActressGridView: View {
                 .foregroundStyle(.primary)
                 .autocorrectionDisabled()
             if !searchText.isEmpty {
-                Button {
+                GlassCircleButton(systemImage: "xmark",
+                                  size: 32) {
                     searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
             }
         }
         .padding(.horizontal, 14)
