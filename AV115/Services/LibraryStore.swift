@@ -117,7 +117,10 @@ final class LibraryStore: ObservableObject {
     // 全部观察视图重算 body；此前每次 body 都全量过滤/分组/
     // 排序整个媒体库（visible/failed/类型/女优/继续观看），
     // 库越大任何按键越卡。按数据版本缓存，版本不变直接复用。
-    private var entriesVersion = 0
+    /// 只读放开：演员页预计算名单靠它判断缓存失效
+    /// （entries 变化时 didSet 自增，视图 body 重算时
+    /// onChange 能比对到新旧值）。
+    private(set) var entriesVersion = 0
     private var progressVersion = 0
     private var importedFoldersVersion = 0
     private var cachedVisible: (version: Int, value: [LibraryEntry])?

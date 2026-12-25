@@ -2501,24 +2501,113 @@ struct ActressGridView: View {
     @State private var checkTarget: ActressCheckTarget?
     @State private var checkCollapsed = false
 
+    /// 预计算好的演员格子数据：切换女优/女演员时
+    /// 直接换现成名单，不再每次 body 现 filter 分组、
+    /// 每格现扫 entries 找头像（2.5.3 切换延迟来源）。
+    /// entries 引用保留给长按菜单/编辑头像/归类用。
+    private struct PreparedActress: Identifiable {
+        let name: String
+        let entries: [LibraryEntry]
+        let avatarURL: String?
+        let customAvatarKey: String?
+        let revision: Int
+        var id: String { name }
+    }
+
+    /// 两类各自的预计算名单 + 对应的 entriesVersion。
+    /// 失效：entriesVersion 变（导入/刮削/归类等改
+    /// entries）或 actressProfiles 变（改分类/编辑或
+    /// 删除自定义头像）时重算，见 body 上的 onChange；
+    /// 页签切换本身不触发重算。
+    @State private var preparedByCategory:
+        [ActressProfileCategory: [PreparedActress]] = [:]
+    @State private var preparedEntriesVersion = -1
+
+    private func rebuildPrepared() {
+        var byCategory:
+            [ActressProfileCategory: [PreparedActress]] = [:]
+        for group in store.actressGroups {
+            let profile = store.actressProfile(for: group.value)
+            let avatarURL = group.entries
+                .first {
+                    $0.effectiveLeadActress == group.value
+                        && !($0.metadata?
+                            .leadActressAvatarURL ?? "")
+                            .isEmpty
+                }?.metadata?.leadActressAvatarURL
+                ?? group.entries
+                    .compactMap {
+                        $0.metadata?.leadActressAvatarURL
+                    }
+                    .first { !$0.isEmpty }
+            let item = PreparedActress(
+                name: group.value,
+                entries: group.entries,
+                avatarURL: avatarURL,
+                customAvatarKey: profile?.customAvatarKey,
+                revision: Int(
+                    profile?.updatedAt
+                        .timeIntervalSince1970 ?? 0))
+            byCategory[profile?.category ?? .actress,
+                       default: []].append(item)
+        }
+        preparedByCategory = byCategory
+        preparedEntriesVersion = store.entriesVersion
+    }
+
     // 自适应列数：iPad regular 头像更大，头像保持 1:1。
     private var columns: [GridItem] {
         AppTheme.actressGridColumns(
             regularWidth: horizontalSizeClass == .regular)
     }
 
-    private var groups: [(value: String, entries: [LibraryEntry])] {
-        // 先按当前分类页签过滤（未选过分类的默认女优），
-        // 再按搜索词过滤；两类内部都保持影片数降序
-        // （actressGroups 已按部数排序，过滤不改顺序）。
-        let inCategory = store.actressGroups.filter {
-            store.actressCategory(for: $0.value)
-                == selectedCategory
+    private var groups: [PreparedActress] {
+        // 名单已按分类预计算好（内部保持影片数降序，
+        // 与原 actressGroups 顺序一致）；切换页签只是
+        // 换一份现成名单。缓存还没建好（首帧 onAppear
+        // 前）或版本已变时现算一份兜底，保证不显示
+        // 旧名单，onAppear/onChange 随后把缓存补上。
+        let inCategory: [PreparedActress]
+        if preparedEntriesVersion == store.entriesVersion {
+            inCategory = preparedByCategory[selectedCategory]
+                ?? []
+        } else {
+            inCategory = store.actressGroups
+                .filter {
+                    store.actressCategory(for: $0.value)
+                        == selectedCategory
+                }
+                .map { group in
+                    let profile = store.actressProfile(
+                        for: group.value)
+                    return PreparedActress(
+                        name: group.value,
+                        entries: group.entries,
+                        avatarURL: group.entries
+                            .first {
+                                $0.effectiveLeadActress
+                                    == group.value
+                                    && !($0.metadata?
+                                        .leadActressAvatarURL
+                                        ?? "").isEmpty
+                            }?.metadata?.leadActressAvatarURL
+                            ?? group.entries
+                                .compactMap {
+                                    $0.metadata?
+                                        .leadActressAvatarURL
+                                }
+                                .first { !$0.isEmpty },
+                        customAvatarKey:
+                            profile?.customAvatarKey,
+                        revision: Int(
+                            profile?.updatedAt
+                                .timeIntervalSince1970 ?? 0))
+                }
         }
         let keyword = searchText.trimmingCharacters(in: .whitespaces)
         guard showSearch, !keyword.isEmpty else { return inCategory }
         return inCategory.filter {
-            $0.value.localizedCaseInsensitiveContains(keyword)
+            $0.name.localizedCaseInsensitiveContains(keyword)
         }
     }
 
@@ -2573,12 +2662,12 @@ struct ActressGridView: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 22) {
-                        ForEach(actressGroups, id: \.value) { group in
+                        ForEach(actressGroups) { group in
                             if store.pendingClassification != nil {
                                 // 归类模式：点演员是选归类目标，
                                 // 不进该女优影片页。
                                 Button {
-                                    classifyTarget = group.value
+                                    classifyTarget = group.name
                                 } label: {
                                     actressCell(group)
                                 }
@@ -2591,7 +2680,7 @@ struct ActressGridView: View {
                                 NavigationLink {
                                     CategoryEntriesView(
                                         dimension: .actress,
-                                        value: group.value)
+                                        value: group.name)
                                 } label: {
                                     actressCell(group)
                                 }
@@ -2710,6 +2799,21 @@ struct ActressGridView: View {
                 Text(batchCoverMessage(plan))
             }
         }
+        .onAppear {
+            if preparedEntriesVersion != store.entriesVersion {
+                rebuildPrepared()
+            }
+        }
+        // entries 变（导入/刮削新增/归类完成等）重算
+        // 两类名单；actressProfiles 变（改分类立刻去
+        // 对面、编辑/删除自定义头像立刻刷新）也重算。
+        // 页签切换不改这两样，不触发重算。
+        .onChange(of: store.entriesVersion) { _ in
+            rebuildPrepared()
+        }
+        .onChange(of: store.actressProfiles) { _ in
+            rebuildPrepared()
+        }
         .immersiveStatusBar()
     }
 
@@ -2735,25 +2839,25 @@ struct ActressGridView: View {
     /// 普通点按与归类点选不受影响（长按才出菜单）。
     @ViewBuilder
     private func actressMenu(
-        _ group: (value: String, entries: [LibraryEntry])
+        _ group: PreparedActress
     ) -> some View {
         Button {
             checkCollapsed = false
-            checkTarget = ActressCheckTarget(name: group.value)
+            checkTarget = ActressCheckTarget(name: group.name)
         } label: {
             Label("核对影片", systemImage: "rectangle.split.1x2")
         }
         .disabled(store.isActressBatchCoverBusy)
         Button {
             editorTarget = ActressAvatarEditTarget(
-                name: group.value, entries: group.entries)
+                name: group.name, entries: group.entries)
         } label: {
             Label("编辑头像", systemImage: "person.crop.square")
         }
         .disabled(store.isActressBatchCoverBusy)
         Button {
             batchCoverPlan = store.actressBatchCoverPlan(
-                actress: group.value, action: .scrape)
+                actress: group.name, action: .scrape)
         } label: {
             Label("刮削归类影片（没封面缓存）",
                   systemImage: "wand.and.stars")
@@ -2761,30 +2865,30 @@ struct ActressGridView: View {
         .disabled(store.isActressBatchCoverBusy)
         Button {
             batchCoverPlan = store.actressBatchCoverPlan(
-                actress: group.value, action: .frame)
+                actress: group.name, action: .frame)
         } label: {
             Label("截高清帧归类影片（没封面缓存）",
                   systemImage: "photo.on.rectangle")
         }
         .disabled(store.isActressBatchCoverBusy)
-        if store.actressCategory(for: group.value) == .actress {
+        if store.actressCategory(for: group.name) == .actress {
             Button {
                 store.setActressCategory(
-                    group.value, category: .performer)
+                    group.name, category: .performer)
             } label: {
                 Label("改为女演员", systemImage: "person.2")
             }
         } else {
             Button {
                 store.setActressCategory(
-                    group.value, category: .actress)
+                    group.name, category: .actress)
             } label: {
                 Label("改为女优", systemImage: "person")
             }
         }
-        if store.customAvatarKey(for: group.value) != nil {
+        if store.customAvatarKey(for: group.name) != nil {
             Button(role: .destructive) {
-                store.deleteCustomAvatar(name: group.value)
+                store.deleteCustomAvatar(name: group.name)
             } label: {
                 Label("删除自定义头像", systemImage: "trash")
             }
@@ -2848,36 +2952,23 @@ struct ActressGridView: View {
     }
 
     private func actressCell(
-        _ group: (value: String, entries: [LibraryEntry])
+        _ group: PreparedActress
     ) -> some View {
         VStack(spacing: 8) {
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
+                    // 头像地址/自定义头像/revision 都是
+                    // 预计算好的，格子 body 不再扫 entries。
                     ActressAvatarView(
-                        name: group.value,
-                        avatarURL: group.entries
-                            .first {
-                                $0.effectiveLeadActress == group.value
-                                    && !($0.metadata?
-                                        .leadActressAvatarURL ?? "")
-                                        .isEmpty
-                            }?.metadata?.leadActressAvatarURL
-                            ?? group.entries
-                                .compactMap {
-                                    $0.metadata?.leadActressAvatarURL
-                                }
-                                .first { !$0.isEmpty },
-                        customAvatarKey: store.customAvatarKey(
-                            for: group.value),
-                        revision: Int(
-                            store.actressProfile(for: group.value)?
-                                .updatedAt
-                                .timeIntervalSince1970 ?? 0))
+                        name: group.name,
+                        avatarURL: group.avatarURL,
+                        customAvatarKey: group.customAvatarKey,
+                        revision: group.revision)
                 }
                 .clipped()
                 .cornerRadius(12)
-            Text(group.value)
+            Text(group.name)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -2896,9 +2987,12 @@ struct ActressGridView: View {
 }
 
 /// 女优/女演员 Dock 式满宽切换条 + 双击原地变搜索：
-/// 常态无搜索钮、选中气泡无描边只深色内嵌；单击
-/// 切换（simultaneousGesture 单击立即生效，不等双击
-/// 判定、无延迟），双击任一格切到该类并把同一条
+/// 常态无搜索钮、选中气泡无描边只深色内嵌；手指
+/// 按下立即切换（DragGesture minimumDistance 0，
+/// 不等抬手、不等系统双击判定——2.5.3 单击+双击
+/// 两套手势要等判定，就是切换延迟），双击判定改
+/// 手动记时间：同格 0.35 秒内第二次按下开搜索。
+/// 双击任一格切到该类并把同一条
 /// 胶囊动画变成搜索框（同位置同高 64，图标文字淡出
 /// 上移，放大镜+占位滑入并自动聚焦，右侧清除 ×）；
 /// 再双击搜索胶囊（放大镜/空白区）动画缩回切换条
@@ -2909,6 +3003,48 @@ private struct ActressCategorySearchBar: View {
     @Binding var searchText: String
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
+    /// 本次触摸已触发的分类：DragGesture onChanged
+    /// 会连续回调，靠它保证一次按下只切换一次，
+    /// 手指滑到另一格不重复切换；抬手复位。
+    @State private var pressedCategory:
+        ActressProfileCategory?
+    @State private var pressedAt = Date.distantPast
+    /// 手动双击判定：上次按下时间+分类，同格
+    /// 0.35 秒内第二次按下 = 双击开搜索。
+    @State private var lastPressCategory:
+        ActressProfileCategory?
+    @State private var lastPressTime = Date.distantPast
+
+    /// 手指按下即调用：立即切换（气泡动画由本条
+    /// .animation(value: selection) 驱动，原样保留）；
+    /// 同格快速第二次按下则按原样动画打开搜索。
+    private func handlePress(
+        _ category: ActressProfileCategory) {
+        let now = Date()
+        // 同一次触摸只触发一次；但若手势被系统取消
+        // 没走 onEnded，标记超过 2 秒视为残留放行，
+        // 不能把后续点按永久堵死。
+        if pressedCategory != nil,
+           now.timeIntervalSince(pressedAt) < 2 {
+            return
+        }
+        pressedCategory = category
+        pressedAt = now
+        selection = category
+        if lastPressCategory == category,
+           now.timeIntervalSince(lastPressTime) < 0.35 {
+            lastPressCategory = nil
+            lastPressTime = .distantPast
+            withAnimation(.spring(
+                response: 0.38,
+                dampingFraction: 0.86)) {
+                isSearching = true
+            }
+        } else {
+            lastPressCategory = category
+            lastPressTime = now
+        }
+    }
 
     private var categories: [ActressProfileCategory] {
         ActressProfileCategory.allCases
@@ -2998,30 +3134,36 @@ private struct ActressCategorySearchBar: View {
                                  : Color.primary.opacity(0.85))
                 .frame(width: segmentWidth, height: 64)
                 .contentShape(Rectangle())
-                // 单击立即切换（simultaneous 不等双击判定，
-                // 无卡顿延迟）；双击同格切到该类并开搜索。
-                // 双击时单击已先切好类，搜索正好搜这一类。
-                // 赋值不包 withAnimation：气泡/字色动画由
-                // 本条 .animation(value: selection) 驱动，
-                // 包了会把底下整个演员网格的换内容也卷进
-                // 弹簧动画，几百格重排就是切换卡顿延迟。
-                .simultaneousGesture(
-                    TapGesture(count: 1).onEnded {
-                        selection = category
-                    })
-                .onTapGesture(count: 2) {
-                    selection = category
-                    withAnimation(.spring(
-                        response: 0.38,
-                        dampingFraction: 0.86)) {
-                        isSearching = true
-                    }
-                }
+                // 手指碰到就切换：DragGesture 0 距离
+                // onChanged 在按下瞬间触发，不等抬手、
+                // 不等系统区分单击/双击（2.5.3 延迟
+                // 来源）。双击开搜索靠 handlePress
+                // 手动记时间判定，功能与原来一致：
+                // 第一下已切好类，第二下开搜索正好
+                // 搜这一类。赋值不包 withAnimation：
+                // 气泡/字色动画由本条
+                // .animation(value: selection) 驱动。
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in
+                            handlePress(category)
+                        }
+                        .onEnded { _ in
+                            pressedCategory = nil
+                        })
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(category.title)
                 .accessibilityAddTraits(
-                    isSelected ? [.isSelected] : [])
+                    isSelected
+                        ? [.isSelected, .isButton]
+                        : [.isButton])
                 .accessibilityHint("点按切换，双击搜索\(category.title)")
+                .accessibilityAction {
+                    // VoiceOver 点按走这里（拖动手势
+                    // 对辅助功能不触发），只切换不开
+                    // 搜索，与单击行为一致。
+                    selection = category
+                }
             }
         }
     }
