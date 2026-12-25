@@ -7,8 +7,10 @@ import Foundation
 /// 条目），以及演员档案（女优/女演员分类 + 自定义
 /// 头像），存手机本地、跨设备互通，导入能识别备份包
 /// （manifest magic 校验）。导入是合并（2.3.9 逻辑）：
-/// 按文件 pickcode/fid、其次番号匹配已有条目补全，
-/// 不重复建条目，不覆盖本地手动主演；备份里有的演员
+/// 精确 entryID 优先，其次文件 pickcode/fid、番号
+/// 兜底匹配已有条目补全，本轮已认领的本地条目不再
+/// 被第二条备份条目合并（同番号拆分兄弟各建各的），
+/// 不覆盖本地手动主演；备份里有的演员
 /// 档案覆盖同名本地档案，备份里没有的本地档案保留，
 /// 旧备份无档案字段时不触碰本地档案。
 enum BackupImportMode {
@@ -30,7 +32,15 @@ extension LibraryStore {
         backupStatusText = "正在打包备份（全部封面+视频信息）…"
         defer { isBackupWorking = false }
 
-        let covers = CoverCache.shared.allCoverFiles()
+        // 备份副本里每条都补唯一 entryID（本地 entries
+        // 不写回）：同番号拆分兄弟各有身份证，恢复时
+        // 不再按番号被合并。派生了新 ID 的条目，其封面
+        // 按旧键补一份别名进包，恢复后封面键对得上。
+        let backupEntries = Self.entriesWithUniqueBackupIDs(entries)
+        let covers = Self.coverFilesWithSplitAliases(
+            CoverCache.shared.allCoverFiles(),
+            originalEntries: entries,
+            backupEntries: backupEntries)
         // 自定义头像只导出档案引用的文件，避免孤儿图进包。
         // 头像文件已丢失/损坏的档案导出时清掉头像键，
         // 分类照常保留，避免备份引用不存在的图片。
@@ -72,8 +82,8 @@ extension LibraryStore {
             magic: KinoBackupManifest.magicValue,
             formatVersion: KinoBackupManifest.currentFormatVersion,
             exportedAt: Date(),
-            appVersion: "2.5.4",
-            entries: entries,
+            appVersion: "2.5.5",
+            entries: backupEntries,
             unrecognizedFiles: unrecognizedFiles,
             uncategorizedFolders: uncategorizedFolders,
             importedFolders: importedFolders,
@@ -151,8 +161,9 @@ extension LibraryStore {
     // MARK: - 导入备份
 
     /// 导入 .kinobackup 备份包，返回结果说明。
-    /// 合并规则：已有条目按 pickcode/fid/番号匹配补全
-    /// 封面与信息，不重复建条目；新条目直接加入（之后
+    /// 合并规则：已有条目按 entryID/文件键/番号匹配
+    /// 补全封面与信息（本轮已认领条目不重复合并，
+    /// 同番号拆分兄弟单独建条）；新条目直接加入（之后
     /// 重新导入主文件会按 pickcode 对上，不会重复）；
     /// 本地手动主演不被覆盖；封面本地缺失或备份较新才写入。
     /// 演员档案：备份里有的覆盖同名本地档案（分类 +
@@ -277,12 +288,32 @@ extension LibraryStore {
                 restoredCovers += 1
             }
         }
+        // 拆分条目封面补齐：旧备份封面只有番号键，
+        // 拆分兄弟恢复后封面键是 split 身份键。目标键
+        // 缺图时把番号键封面（旧时两条共用同一键显示）
+        // 复制过去，帧/115 主封面不丢；已有图不覆盖。
+        var copiedSplitCovers = 0
+        for entry in entries
+        where entry.entryID?.hasPrefix("split-") == true
+            && entry.id != entry.code {
+            for suffix in ["", "-thumb", "-115", "-frame"] {
+                let sourceKey = entry.code + suffix
+                let targetKey = entry.id + suffix
+                if CoverCache.shared.hasCachedFile(for: sourceKey),
+                   !CoverCache.shared.hasCachedFile(for: targetKey) {
+                    CoverCache.shared.copy(
+                        from: sourceKey, to: targetKey)
+                    copiedSplitCovers += 1
+                }
+            }
+        }
         // 演员档案同步：备份里有的覆盖同名本地档案，
         // 没有的本地档案保留；头像文件缺失/损坏的档案
         // 整条跳过，本地原档案不动，不影响片库合并。
         let profileSummary = applyBackupProfiles(
             manifest, stagingAvatars: stagingAvatars)
-        if restoredCovers > 0 || profileSummary.restoredAvatars > 0 {
+        if restoredCovers > 0 || copiedSplitCovers > 0
+            || profileSummary.restoredAvatars > 0 {
             bumpCoverRevision()
             CoverImageLoader.clearMemoryCache()
         }
@@ -370,6 +401,121 @@ extension LibraryStore {
         return (applied, restoredAvatars, skipped)
     }
 
+    /// 给一份条目副本补齐唯一 entryID（不写回本地库）：
+    /// 已有 entryID 保留，nil 的同番号第一条用
+    /// entryID=code（旧 id/封面键不变），同番号后续
+    /// 兄弟与重复 entryID 的后续条目派生确定性
+    /// split 身份。组内按文件签名排序定谁保留原身份，
+    /// 条目顺序变化不影响分配；文件不变则多次导出
+    /// 派生 ID 稳定，重复导入按精确 ID 对上不重复建。
+    private static func entriesWithUniqueBackupIDs(
+        _ source: [LibraryEntry]
+    ) -> [LibraryEntry] {
+        let signatures = source.map {
+            backupFileSignature($0.files)
+        }
+        var groups: [String: [Int]] = [:]
+        for (index, entry) in source.enumerated() {
+            let candidate = entry.entryID.flatMap {
+                $0.isEmpty ? nil : $0
+            } ?? entry.code
+            groups[candidate, default: []].append(index)
+        }
+        var assigned: [Int: String] = [:]
+        // 全部原身份先保留，派生 ID 不许撞上任何原身份。
+        var used = Set(groups.keys)
+        var deferred: [Int] = []
+        for (candidate, indices) in groups {
+            let ordered = indices.sorted { a, b in
+                if signatures[a] != signatures[b] {
+                    return signatures[a] < signatures[b]
+                }
+                return a < b
+            }
+            assigned[ordered[0]] = candidate
+            deferred.append(contentsOf: ordered.dropFirst())
+        }
+        for index in deferred.sorted() {
+            let base = splitBackupEntryID(
+                code: source[index].code,
+                files: source[index].files)
+            var derived = base
+            var suffix = 2
+            while used.contains(derived) {
+                derived = base + "-\(suffix)"
+                suffix += 1
+            }
+            assigned[index] = derived
+            used.insert(derived)
+        }
+        return source.enumerated().map { index, entry in
+            var copy = entry
+            copy.entryID = assigned[index] ?? entry.id
+            return copy
+        }
+    }
+
+    /// 拆分条目确定性身份：番号 + 排序后文件去重键
+    /// 的 FNV-1a 哈希（不用随机种子 Hasher，跨启动
+    /// 跨设备结果一致）。
+    private static func splitBackupEntryID(
+        code: String, files: [VideoFile]
+    ) -> String {
+        var hash: UInt64 = 14695981039346656037
+        let text = code + "\n" + backupFileSignature(files)
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        let hex = String(hash, radix: 16)
+        return "split-"
+            + String(repeating: "0",
+                     count: max(0, 16 - hex.count)) + hex
+    }
+
+    private static func backupFileSignature(
+        _ files: [VideoFile]
+    ) -> String {
+        files.map { $0.dedupeKey }.sorted()
+            .joined(separator: "\n")
+    }
+
+    /// 导出封面别名：条目在备份副本里派生了新身份时，
+    /// 封面键随 id 变（主封面/竖版/115/帧四种键），
+    /// 把旧键封面文件以新键再放一份进包，恢复后拆分
+    /// 兄弟封面与手机上显示一致。目标键已有文件不加。
+    private static func coverFilesWithSplitAliases(
+        _ covers: [(key: String, url: URL,
+                    size: Int64, modifiedAt: Date?)],
+        originalEntries: [LibraryEntry],
+        backupEntries: [LibraryEntry]
+    ) -> [(key: String, url: URL,
+           size: Int64, modifiedAt: Date?)] {
+        var byKey: [String: (key: String, url: URL,
+                             size: Int64, modifiedAt: Date?)] = [:]
+        for cover in covers where byKey[cover.key] == nil {
+            byKey[cover.key] = cover
+        }
+        var result = covers
+        var existingKeys = Set(covers.map { $0.key })
+        for (original, backup) in zip(originalEntries,
+                                      backupEntries)
+        where original.id != backup.id {
+            for suffix in ["", "-thumb", "-115", "-frame"] {
+                let sourceKey = original.id + suffix
+                let targetKey = backup.id + suffix
+                guard let source = byKey[sourceKey],
+                      !existingKeys.contains(targetKey)
+                else { continue }
+                result.append((key: targetKey, url: source.url,
+                               size: source.size,
+                               modifiedAt: source.modifiedAt))
+                existingKeys.insert(targetKey)
+            }
+        }
+        return result
+    }
+
     /// 合并清单到当前媒体库，返回新增/合并计数。
     private func mergeBackupManifest(
         _ manifest: KinoBackupManifest
@@ -402,9 +548,9 @@ extension LibraryStore {
         }
 
         // 已有条目索引：文件键 + 条目身份 + 番号键。
-        // 同番号分开的条目（entryID 非 nil）只按文件键
-        // 或身份匹配，绝不按番号兜底合并到兄弟条目；
-        // 番号兜底只用于旧备份/旧条目（无 entryID）。
+        // 备份条目已补齐唯一 entryID 后精确身份优先；
+        // 文件键/番号兜底只匹配本轮未认领下标，绝不
+        // 把同番号第二条合并进刚认领的第一条。
         var indexByFileKey: [String: Int] = [:]
         var indexByCodeKey: [String: Int] = [:]
         var indexByEntryID: [String: Int] = [:]
@@ -432,36 +578,70 @@ extension LibraryStore {
         }
         rebuildIndex()
 
+        // 备份条目先补齐唯一 entryID（旧备份 nil 条目
+        // 同番号拆分兄弟在此派生 split 身份，与新版
+        // 导出派生规则一致）。本轮每个本地条目只被
+        // 一条备份条目认领：精确 entryID 优先，文件键/
+        // 番号兜底只能匹配未认领下标，已被认领就单独
+        // 新建——同番号第二条不再并进第一条。
+        let backupEntries = Self.entriesWithUniqueBackupIDs(
+            manifest.entries)
+        var claimed = Set<Int>()
         var added = 0
         var merged = 0
-        for backupEntry in manifest.entries {
+        for backupEntry in backupEntries {
             var matchIndex: Int?
-            for file in backupEntry.files {
-                if let found = indexByFileKey[file.dedupeKey] {
-                    matchIndex = found
-                    break
+            if let entryID = backupEntry.entryID,
+               let found = indexByEntryID[entryID],
+               !claimed.contains(found) {
+                matchIndex = found
+            }
+            if matchIndex == nil {
+                for file in backupEntry.files {
+                    if let found = indexByFileKey[file.dedupeKey],
+                       !claimed.contains(found) {
+                        matchIndex = found
+                        break
+                    }
                 }
             }
-            if matchIndex == nil, backupEntry.entryID != nil {
-                matchIndex = indexByEntryID[backupEntry.id]
-            }
-            if matchIndex == nil, backupEntry.entryID == nil {
-                matchIndex = indexByCodeKey[
-                    CodeExtractor.normalizeKey(backupEntry.code)]
+            if matchIndex == nil, backupEntry.entryID == nil,
+               let found = indexByCodeKey[
+                   CodeExtractor.normalizeKey(backupEntry.code)],
+               !claimed.contains(found) {
+                matchIndex = found
             }
 
             guard let index = matchIndex else {
                 var copy = backupEntry
+                // 身份键已被库中条目占用（该条目本轮已被
+                // 其他备份条目认领）时派生新 split 身份，
+                // 不建重复 id 条目。
+                if entries.contains(where: { $0.id == copy.id }) {
+                    var derived = Self.splitBackupEntryID(
+                        code: copy.code, files: copy.files)
+                    var suffix = 2
+                    while entries.contains(
+                        where: { $0.id == derived }) {
+                        derived = Self.splitBackupEntryID(
+                            code: copy.code, files: copy.files)
+                            + "-\(suffix)"
+                        suffix += 1
+                    }
+                    copy.entryID = derived
+                }
                 copy.uncategorizedFolderID =
                     backupEntry.uncategorizedFolderID.flatMap {
                         folderIDMap[$0]
                     }
                 entries.append(copy)
+                claimed.insert(entries.count - 1)
                 added += 1
                 rebuildIndex()
                 continue
             }
 
+            claimed.insert(index)
             merged += 1
             // 文件合并去重，字幕挂载合并。
             var fileIndexByKey: [String: Int] = [:]
