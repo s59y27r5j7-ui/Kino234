@@ -96,6 +96,7 @@ struct WebLoginView: View {
             }
         }
         .immersiveStatusBar()
+        .frostedTopGradient(height: 44)
     }
 
     // MARK: - Cookie 提取与验证

@@ -135,9 +135,14 @@ struct SubtitleFile: Identifiable, Codable, Hashable {
 /// - scrape：现有流程，JavDB 刮削（刮不到落文件名兜底）。
 /// - frameCover：不刮削，导入后逐个截高清帧作封面，
 ///   条目以文件名兜底进未归类，之后可手动匹配/重刮。
+/// - uncategorized：导入至未归类，不刮削、不截帧/封面，
+///   新文件逐个以文件名进未归类等用户自己修改匹配；
+///   已在库（已识别/已归类/已在未归类）的文件不降级、
+///   不覆盖，只补字幕挂载。
 enum ImportMode {
     case scrape
     case frameCover
+    case uncategorized
 }
 
 /// 播放进度（按番号保存，续播用）。

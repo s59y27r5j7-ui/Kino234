@@ -2269,6 +2269,66 @@ final class LibraryStore: ObservableObject {
             videos = unprotected
         }
 
+        var uncategorizedAddedFiles = 0
+        // 导入至未归类：不刮削、不截帧/封面。新文件逐个
+        // 独立条目以文件名进未归类（同番号也不合并，等
+        // 用户自己修改匹配）；已经在任何条目里的文件
+        // （已识别/已归类/已在未归类）绝不拽出降级、
+        // 不覆盖信息封面分类，只把本次匹配到的字幕
+        // 并集补挂上去。核对摘出文件已在上面单独刷新。
+        var uncategorizedSkippedExisting = 0
+        if mode == .uncategorized {
+            var existingLocationByKey: [String: (entry: Int,
+                                                  file: Int)] = [:]
+            for (entryIndex, entry) in entries.enumerated() {
+                for (fileIndex, file) in entry.files.enumerated() {
+                    for key in Self.checkFileKeys(for: file)
+                    where existingLocationByKey[key] == nil {
+                        existingLocationByKey[key] =
+                            (entryIndex, fileIndex)
+                    }
+                }
+            }
+            for video in videos {
+                let keys = Self.checkFileKeys(for: video)
+                if let location = keys.lazy
+                    .compactMap({ existingLocationByKey[$0] })
+                    .first {
+                    uncategorizedSkippedExisting += 1
+                    // 只补字幕挂载（并集），其余一律不动。
+                    let newSubtitles = video.subtitles ?? []
+                    if !newSubtitles.isEmpty {
+                        var merged = entries[location.entry]
+                            .files[location.file].subtitles ?? []
+                        var known = Set(merged.map { $0.dedupeKey })
+                        for subtitle in newSubtitles
+                        where known.insert(
+                            subtitle.dedupeKey).inserted {
+                            merged.append(subtitle)
+                        }
+                        entries[location.entry]
+                            .files[location.file].subtitles = merged
+                    }
+                    continue
+                }
+                var entry = LibraryEntry(
+                    entryID: UUID().uuidString,
+                    code: video.code
+                        ?? Self.filenameTitle(for: video),
+                    files: [video], metadata: nil,
+                    state: .pending)
+                // 文件名兜底元数据但不带任何封面 URL：
+                // 不下载 115 图、不截帧，海报走占位，
+                // 用户之后在修改匹配里自己处理。
+                entry.metadata = filenameFallbackMetadata(
+                    for: entry, includeCover: false)
+                entry.state = .success
+                entries.append(entry)
+                uncategorizedAddedFiles += 1
+            }
+            videos = []
+        }
+
         // 手动匹配条目按文件找回：文件名提取的番号可能与用户改的
         // 番号不同（甚至提取不到），增量导入不能把手动结果冲掉。
         var manualEntryByFileKey: [String: LibraryEntry] = [:]
@@ -2297,7 +2357,7 @@ final class LibraryStore: ObservableObject {
 
         // 增量合并：已有条目原样保留，只把新文件并进去（去重）；
         // 新番号建待刮削条目。旧元数据番号不一致的历史错刮丢弃重刮。
-        var addedFiles = 0
+        var addedFiles = uncategorizedAddedFiles
         var touchedCodes: Set<String> = []
         for (code, files) in grouped {
             touchedCodes.insert(code)
@@ -2455,6 +2515,18 @@ final class LibraryStore: ObservableObject {
             // 只刮本次导入涉及的未达标/缺封面番号，
             // 已刮削的保留缓存。
             await scrapePending(onlyCodes: touchedCodes)
+        case .uncategorized:
+            // 不刮削不截帧：新文件已逐个进未归类，
+            // 已在库的跳过只补字幕，文案不提刮削封面。
+            progressText = "导入完成：新增 \(uncategorizedAddedFiles) "
+                + "个文件到未归类"
+                + (uncategorizedSkippedExisting > 0
+                   ? "，已在库跳过 "
+                       + "\(uncategorizedSkippedExisting) 个"
+                   : "")
+                + syncNote
+                + "，未归类共 \(uncategorizedCount) 部，"
+                + "自己去修改匹配即可"
         case .frameCover:
             // 不刮削：本次导入的未识别条目逐个截高清帧
             // 作封面（已有高清/帧封面的跳过），进未归类。
@@ -2854,7 +2926,9 @@ final class LibraryStore: ObservableObject {
     /// 组装文件名兜底元数据：标题=首个视频文件名（去扩展名），
     /// 封面优先已有元数据封面，其次 115 生成图；无 115 封面时
     /// coverURL 为 nil，显示层走占位图。
-    private func filenameFallbackMetadata(for entry: LibraryEntry) -> MovieMetadata {
+    private func filenameFallbackMetadata(
+        for entry: LibraryEntry,
+        includeCover: Bool = true) -> MovieMetadata {
         let title = entry.files.first.map { Self.filenameTitle(for: $0) }
             ?? entry.code
         let existingCover = entry.metadata.flatMap { metadata -> String? in
@@ -2867,7 +2941,8 @@ final class LibraryStore: ObservableObject {
         return MovieMetadata(
             code: entry.code,
             title: title,
-            coverURL: existingCover ?? panThumb,
+            coverURL: includeCover
+                ? (existingCover ?? panThumb) : nil,
             thumbURL: nil,
             actresses: [],
             releaseDate: nil,

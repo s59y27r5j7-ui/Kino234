@@ -3,7 +3,7 @@ import UIKit
 
 /// 115 网盘导入页：蓝色文件夹图标 + 名称 + 日期，右侧方形勾选框，
 /// 已导入文件夹带徽标。点文件夹进子目录，勾选跨目录累计；
-/// 底部导入栏「导入至：媒体库 & 资源库」+ 导入钮。
+/// 底部导入栏「导入至：媒体库/未归类」二选一 + 导入钮。
 /// 导入为增量合并（不清旧），导入后留在本页可连续勾选再导入。
 struct BrowserView: View {
     @EnvironmentObject private var store: LibraryStore
@@ -31,6 +31,15 @@ struct BrowserView: View {
     /// 避免启动就发 115 列表请求抢资源拖慢首屏按键。
     @State private var hasAppeared = false
     @State private var showLogin = false
+    /// 导入目的地二选一（记住选择，默认媒体库保持
+    /// 旧习惯）：media=媒体库（点导入弹刮削/截帧），
+    /// uncategorized=未归类（点导入直接进未归类，
+    /// 不弹提示、不刮削不截封面）。
+    @AppStorage("importDestination")
+    private var importDestinationRaw = "media"
+    private var importToUncategorized: Bool {
+        importDestinationRaw == "uncategorized"
+    }
 
     /// 列表异常：有条目但名字全是 "-"，接口返回结构与预期不符。
     private var listAbnormal: Bool {
@@ -413,9 +422,12 @@ struct BrowserView: View {
                         .lineLimit(2)
                     Spacer()
                     Button {
-                        store.selectedTab = 0
+                        store.selectedTab =
+                            importToUncategorized ? 4 : 0
                     } label: {
-                        Text("查看媒体库").frame(minHeight: 28)
+                        Text(importToUncategorized
+                             ? "查看未归类" : "查看媒体库")
+                            .frame(minHeight: 28)
                     }
                     .buttonStyle(GlassCapsuleButtonStyle(
                         kind: .normal, compact: true))
@@ -431,27 +443,59 @@ struct BrowserView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 10)
             HStack(spacing: 12) {
-                HStack(spacing: 4) {
-                    Text("导入至：")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text("媒体库 & 资源库")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .lineLimit(1)
-                    Spacer()
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                // 目的地二选一菜单；框形与右侧导入按钮
+                // 统一胶囊、同高（52），只改框形。
+                Menu {
+                    Button {
+                        importDestinationRaw = "media"
+                    } label: {
+                        Label("媒体库",
+                              systemImage: importToUncategorized
+                                  ? "circle" : "checkmark.circle.fill")
+                    }
+                    Button {
+                        importDestinationRaw = "uncategorized"
+                    } label: {
+                        Label("未归类",
+                              systemImage: importToUncategorized
+                                  ? "checkmark.circle.fill" : "circle")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("导入至：")
+                            .font(.system(size: 16,
+                                          weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text(importToUncategorized
+                             ? "未归类" : "媒体库")
+                            .font(.system(size: 16,
+                                          weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 12,
+                                          weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 52)
+                    .liquidGlass(in: Capsule())
+                    .contentShape(Capsule())
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
-                .liquidGlass(in: RoundedRectangle(
-                    cornerRadius: 14, style: .continuous))
+                .accessibilityLabel(
+                    "导入目的地，当前"
+                    + (importToUncategorized
+                       ? "未归类" : "媒体库"))
 
                 Button {
-                    // 导入前整批选一次模式：刮削还是截帧。
-                    showImportModePicker = true
+                    if importToUncategorized {
+                        // 未归类：直接导入，不弹刮削/截帧。
+                        startImport(mode: .uncategorized)
+                    } else {
+                        // 媒体库：导入前整批选刮削还是截帧。
+                        showImportModePicker = true
+                    }
                 } label: {
                     Text(selectionCount > 0
                          ? "导入（\(selectionCount)）" : "导入")

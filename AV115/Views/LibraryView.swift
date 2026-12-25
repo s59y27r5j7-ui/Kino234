@@ -1475,8 +1475,11 @@ struct UncategorizedView: View {
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, AppTheme.pagePadding)
-            VStack(spacing: 8) {
-                ForEach(folders) { folder in
+            // D 无卡纯列表：去掉大长玻璃卡，纯行 +
+            // 行间细分割线，图标/名字/部数/箭头。
+            VStack(spacing: 0) {
+                ForEach(Array(folders.enumerated()),
+                        id: \.element.id) { index, folder in
                     NavigationLink {
                         EntryGridView(
                             title: folder.name,
@@ -1500,7 +1503,10 @@ struct UncategorizedView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                         }
-                        .glassRowLabel()
+                        .padding(.horizontal,
+                                 AppTheme.pagePadding)
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle(scale: 0.99))
                     .contextMenu {
@@ -1523,9 +1529,15 @@ struct UncategorizedView: View {
                             Label("删除文件夹", systemImage: "trash")
                         }
                     }
+                    if index < folders.count - 1 {
+                        Divider()
+                            .padding(.leading,
+                                     AppTheme.pagePadding + 52)
+                            .padding(.trailing,
+                                     AppTheme.pagePadding)
+                    }
                 }
             }
-            .padding(.horizontal, AppTheme.pagePadding)
         }
     }
 

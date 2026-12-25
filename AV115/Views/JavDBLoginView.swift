@@ -147,6 +147,7 @@ struct JavDBLoginView: View {
             .task { await loadCaptcha() }
         }
         .immersiveStatusBar()
+        .frostedTopGradient(height: 44)
     }
 
     private func loadCaptcha() async {

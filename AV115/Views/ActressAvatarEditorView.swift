@@ -77,6 +77,7 @@ struct ActressAvatarEditorView: View {
             }
         }
         .background(AppTheme.background.ignoresSafeArea())
+        .frostedTopGradient(height: 44)
         .task {
             if selectedCode == nil {
                 selectedCode = target.entries.first?.id

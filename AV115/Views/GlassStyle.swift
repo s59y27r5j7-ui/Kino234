@@ -201,6 +201,40 @@ extension View {
         }
     }
 
+    /// 顶部硬底统一毛玻璃渐变：状态栏那一整条不再纯黑/
+    /// 纯白硬切。材质模糊层用渐变遮罩从顶部实到向下
+    /// 透明，再叠一层页面底色渐变，与下面页面连成一片；
+    /// 只盖最上边约 96pt 且不挡触摸，时间/电量仍清晰，
+    /// 下面列表/卡片/按钮一律不动。根视图套一次即覆盖
+    /// 全部主页面与 push 内页；弹窗露出的顶部条同样被
+    /// 根层这条毛玻璃垫住，弹窗自身再套一次做过渡。
+    func frostedTopGradient(height: CGFloat = 96) -> some View {
+        overlay(alignment: .top) {
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                LinearGradient(
+                    colors: [AppTheme.background.opacity(0.62),
+                             AppTheme.background.opacity(0.28),
+                             AppTheme.background.opacity(0)],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .frame(height: height)
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: height > 60 ? 0.45 : 0.18),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
     /// 分组圆角卡：语义卡底 + 细描边，设置/文件列表共用。
     func groupedCard(cornerRadius: CGFloat = AppTheme.cardCornerRadius)
         -> some View {
@@ -401,15 +435,19 @@ extension View {
     }
 }
 
-/// 分段控件照底部 Dock 做：整条半透明玻璃胶囊轨道，
-/// 选中气泡收在轨道里面（四边各留 4 内缩，不探出），
-/// 气泡是略亮的玻璃填充 + 细高光描边 + 柔影，选中
-/// 蓝字、未选中主色，切换时气泡在轨道内弹性滑动。
-/// 总高 48 与 Dock 胶囊同量级，适用于 2–4 个选项。
+/// 分段控件一比一照底部 Dock：毛玻璃渐变轨道（材质
+/// 模糊 + 渐变染色，不再纯黑底板），选中气泡收在轨道
+/// 内四边内缩 4；气泡用 matchedGeometryEffect 只横向
+/// 滑动，高度与上下中心全程锁死（每段固定 48 高、
+/// 气泡固定 40 高居中），绝不上下窜。滑动 spring
+/// response 0.35 / dampingFraction 0.8，与 Dock 选中
+/// 气泡同量级；选中蓝字、未选中主色，颜色随滑动渐变。
+/// 适用于 2–4 个选项（女优/女演员、登录方式共用）。
 struct GlassSegmentedControl<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
     @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var bubbleNamespace
 
     init(options: [(value: T, title: String)],
          selection: Binding<T>) {
@@ -417,92 +455,115 @@ struct GlassSegmentedControl<T: Hashable>: View {
         self._selection = selection
     }
 
-    private var selectedIndex: Int {
-        options.firstIndex { $0.value == selection } ?? 0
-    }
-
-    /// Dock 选中气泡填充：浅色是带一点蓝灰的亮玻璃，
-    /// 深色是比轨道亮一档的炭灰玻璃，都半透明，
-    /// 不是探出轨道的实心白块。
+    /// Dock 选中气泡填充：浅色蓝灰亮玻璃，深色亮一档
+    /// 炭灰玻璃，半透明收在轨道内。
     private var bubbleFill: Color {
         colorScheme == .dark
-            ? Color.white.opacity(0.18)
+            ? Color.white.opacity(0.20)
             : Color(red: 0.88, green: 0.92, blue: 0.97)
                 .opacity(0.92)
     }
 
+    /// 轨道毛玻璃渐变染色：上亮下透，深浅色都不是实心
+    /// 纯黑/纯白，底下内容透出模糊，和 Dock 同质感。
+    private var trackGradient: LinearGradient {
+        LinearGradient(
+            colors: colorScheme == .dark
+                ? [Color.white.opacity(0.16),
+                   Color.white.opacity(0.07),
+                   Color.white.opacity(0.10)]
+                : [Color.white.opacity(0.72),
+                   Color.white.opacity(0.42),
+                   Color(red: 0.90, green: 0.94, blue: 0.99)
+                       .opacity(0.55)],
+            startPoint: .top, endPoint: .bottom)
+    }
+
     var body: some View {
-        GeometryReader { geometry in
-            let count = max(options.count, 1)
-            // 轨道内左右各留 4，气泡宽 = 单段宽，
-            // 气泡高 40 收在 48 轨道内上下各留 4。
-            let segmentWidth = max(geometry.size.width - 8, 0)
-                / CGFloat(count)
-            ZStack(alignment: .leading) {
-                Color.clear
-                    .frame(height: 48)
-                    .liquidGlass(in: Capsule())
-
-                Capsule()
-                    .fill(bubbleFill)
-                    .overlay {
-                        Capsule().stroke(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(
-                                        colorScheme == .dark
-                                            ? 0.35 : 0.85),
-                                    Color.primary.opacity(0.06),
-                                    Color.white.opacity(
-                                        colorScheme == .dark
-                                            ? 0.12 : 0.4)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing),
-                            lineWidth: 0.8)
+        HStack(spacing: 0) {
+            ForEach(options.indices, id: \.self) { index in
+                let isSelected = options[index].value == selection
+                Button {
+                    withAnimation(.spring(
+                        response: 0.35, dampingFraction: 0.8)) {
+                        selection = options[index].value
                     }
-                    .shadow(color: .black.opacity(
-                                colorScheme == .dark ? 0.35 : 0.12),
-                            radius: 5, y: 2)
-                    .frame(width: segmentWidth, height: 40)
-                    .offset(x: 4 + segmentWidth
-                            * CGFloat(selectedIndex), y: 4)
-
-                HStack(spacing: 0) {
-                    ForEach(options.indices, id: \.self) { index in
-                        let isSelected = options[index].value
-                            == selection
-                        Button {
-                            selection = options[index].value
-                        } label: {
-                            Text(options[index].title)
-                                .font(.system(
-                                    size: 15,
-                                    weight: isSelected
-                                        ? .semibold : .medium))
-                                .foregroundStyle(isSelected
-                                                 ? AppTheme.accent
-                                                 : Color.primary
-                                                    .opacity(0.85))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 48)
-                                .contentShape(Rectangle())
+                } label: {
+                    Text(options[index].title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isSelected
+                                         ? AppTheme.accent
+                                         : Color.primary.opacity(0.85))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(bubbleFill)
+                                    .overlay {
+                                        Capsule().stroke(
+                                            LinearGradient(
+                                                colors: [
+                                                    Color.white.opacity(
+                                                        colorScheme == .dark
+                                                            ? 0.38 : 0.85),
+                                                    Color.primary
+                                                        .opacity(0.06),
+                                                    Color.white.opacity(
+                                                        colorScheme == .dark
+                                                            ? 0.14 : 0.4)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing),
+                                            lineWidth: 0.8)
+                                    }
+                                    .shadow(
+                                        color: .black.opacity(
+                                            colorScheme == .dark
+                                                ? 0.35 : 0.12),
+                                        radius: 5, y: 2)
+                                    .padding(4)
+                                    .matchedGeometryEffect(
+                                        id: "segmentedBubble",
+                                        in: bubbleNamespace)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(
-                            isSelected ? .isSelected
-                                : AccessibilityTraits())
-                    }
+                        .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 4)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(
+                    isSelected ? .isSelected
+                        : AccessibilityTraits())
             }
-            .frame(height: 48)
-            .animation(.spring(response: 0.38,
-                               dampingFraction: 0.82),
-                       value: selection)
         }
         .frame(height: 48)
+        .background {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay { Capsule().fill(trackGradient) }
+                .overlay {
+                    Capsule().stroke(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(
+                                    colorScheme == .dark
+                                        ? 0.30 : 0.75),
+                                Color.primary.opacity(0.06),
+                                Color.white.opacity(
+                                    colorScheme == .dark
+                                        ? 0.10 : 0.35)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing),
+                        lineWidth: 0.8)
+                }
+                .shadow(color: .black.opacity(
+                            colorScheme == .dark ? 0.28 : 0.10),
+                        radius: 8, y: 3)
+        }
+        .animation(.spring(response: 0.35,
+                           dampingFraction: 0.8),
+                   value: selection)
     }
 }
 

@@ -44,6 +44,10 @@ struct ContentView: View {
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
             }
+            // 顶部状态栏硬黑/硬白条统一毛玻璃渐变：
+            // 根层套一次，覆盖全部主页面与 push 内页，
+            // 弹窗露出的顶部条也由这层垫住过渡。
+            .frostedTopGradient()
         // 状态栏正常显示（时间/信号/WiFi/电池），
         // Home 指示条自动；仅播放页沉浸隐藏。
         .statusBarHidden(false)
@@ -1559,7 +1563,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.4.7" }
+    static var versionText: String { "v2.4.8" }
 }
 
 // MARK: - 设置行组件

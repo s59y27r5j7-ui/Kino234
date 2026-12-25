@@ -91,6 +91,10 @@ struct ActressCheckView: View {
     @State private var path: [(cid: String, name: String)] =
         [("0", "115")]
     @State private var items: [DriveItem] = []
+    /// 访问过的每一级目录列表按 cid 缓存：点返回立刻
+    /// 用缓存退一级零等待，后台再刷新悄悄更新，
+    /// 不再等 115 请求回来才换画面（原 3 秒延迟）。
+    @State private var directoryCache: [String: [DriveItem]] = [:]
     @State private var isLoading = true
     @State private var loadError: String?
     @State private var loadGeneration = 0
@@ -409,8 +413,6 @@ struct ActressCheckView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(isLoading)
-                    .opacity(isLoading ? 0.45 : 1)
                     .accessibilityLabel("返回上一级")
                 }
                 Text(path.count > 1
@@ -693,13 +695,15 @@ struct ActressCheckView: View {
     // MARK: - 导航与加载
 
     private func enter(_ item: DriveItem) {
-        guard item.isDirectory, !isLoading else { return }
+        guard item.isDirectory, !isImporting else { return }
         path.append((item.cid, item.name))
         Task { await loadCurrent() }
     }
 
     private func goBack() {
-        guard path.count > 1, !isLoading else { return }
+        // 加载中也不锁返回：连续点逐级立即退，
+        // 旧请求靠 generation 防覆盖当前目录。
+        guard path.count > 1 else { return }
         path.removeLast()
         Task { await loadCurrent() }
     }
@@ -713,18 +717,34 @@ struct ActressCheckView: View {
         loadGeneration += 1
         let generation = loadGeneration
         let cid = path.last?.cid ?? "0"
-        isLoading = true
+        // 有缓存立即显示（返回/再进同一文件夹零等待），
+        // 后台刷新回来再悄悄更新；无缓存立即清空进
+        // 加载态，不拿旧目录列表假死。
+        let cached = directoryCache[cid]
+        if let cached {
+            items = cached
+            isLoading = false
+        } else {
+            items = []
+            isLoading = true
+        }
         loadError = nil
         do {
             let loaded = try await store.client().listAll(cid: cid)
-            guard generation == loadGeneration else { return }
+            directoryCache[cid] = loaded
+            guard generation == loadGeneration,
+                  (path.last?.cid ?? "0") == cid else { return }
             items = loaded
             isLoading = false
         } catch {
             guard generation == loadGeneration else { return }
             isLoading = false
             if error is CancellationError { return }
-            loadError = error.localizedDescription
+            // 已有缓存列表在看时后台刷新失败不打扰，
+            // 继续用缓存；无缓存才报错给重试。
+            if cached == nil {
+                loadError = error.localizedDescription
+            }
             if let panError = error as? Pan115Error,
                case .loginExpired = panError {
                 store.logout()

@@ -157,6 +157,7 @@ struct LoginView: View {
             }
         }
         .immersiveStatusBar()
+        .frostedTopGradient(height: 44)
     }
 
     // MARK: - 通用小组件
