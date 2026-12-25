@@ -142,6 +142,14 @@ struct BrowserView: View {
                 }
                 .accessibilityLabel("更多")
             }
+            // 只加磨砂底板：根页标题行底下垫相册式
+            // 磨砂渐变（高128，淡出到列表留白126处）；
+            // 子目录内页不加，标题小字同行不变。
+            .background(alignment: .top) {
+                if cid == "0" {
+                    AlbumTitleBackdrop(topOffset: -54)
+                }
+            }
         }
         .overlay(alignment: .bottom) {
             if store.isLoggedIn { importBar }
@@ -249,37 +257,65 @@ struct BrowserView: View {
     // MARK: 列表
 
     private var listContent: some View {
-        List {
-            Color.clear
-                .frame(height: 64)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            if listAbnormal {
-                abnormalSection
-                    .listRowBackground(AppTheme.cardBackground)
+        // 文件列表外框四角圆角：此前 insetGrouped List
+        // 的分组底是满宽直角矩形，下边两个角方角。
+        // 改 ScrollView + 圆角容器（半径 32，与导入栏
+        // 28/Dock 协调），左右边距 12 与导入栏对齐，
+        // 行与分割线在圆角内裁齐。顶部留白 126：
+        // 状态栏~54 + 顶栏 60 + 空隙，第一行不被压；
+        // 底部 286 让出导入栏+Dock，滚到底最后一行
+        // 完整露出。往上滚时列表仍从液态玻璃顶栏/
+        // 导入栏/Dock 底下透过。
+        ScrollView {
+            VStack(spacing: 0) {
+                if listAbnormal {
+                    abnormalSection
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    if !items.isEmpty { rowDivider }
+                }
+                if items.isEmpty {
+                    Text("此目录为空")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 16)
+                }
+                ForEach(Array(items.enumerated()),
+                        id: \.element.id) { index, item in
+                    row(for: item)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    if index < items.count - 1 {
+                        rowDivider
+                    }
+                }
             }
-            if items.isEmpty {
-                Text("此目录为空")
-                    .foregroundStyle(.secondary)
-                    .listRowBackground(AppTheme.cardBackground)
+            .background(AppTheme.cardBackground)
+            .clipShape(RoundedRectangle(
+                cornerRadius: 32, style: .continuous))
+            .overlay {
+                RoundedRectangle(
+                    cornerRadius: 32, style: .continuous)
+                    .stroke(AppTheme.separator.opacity(0.4),
+                            lineWidth: 0.5)
             }
-            ForEach(items) { item in
-                row(for: item)
-                    .listRowBackground(AppTheme.cardBackground)
-                    .listRowInsets(EdgeInsets(
-                        top: 10, leading: 16, bottom: 10, trailing: 16))
-            }
-            Color.clear
-                .frame(height: 220)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+            .padding(.horizontal, 12)
+            .padding(.top, 126)
+            .padding(.bottom, 286)
         }
         .fullBleedScroll()
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         // 全设备全宽（含 iPad 横屏/分屏），背景满幅。
         .frame(maxWidth: AppTheme.pageMaxWidth)
         .frame(maxWidth: .infinity)
+    }
+
+    /// 列表行间细分割线（左缩进对齐文件名）。
+    private var rowDivider: some View {
+        Divider()
+            .padding(.leading, 74)
+            .padding(.trailing, 16)
     }
 
     @ViewBuilder

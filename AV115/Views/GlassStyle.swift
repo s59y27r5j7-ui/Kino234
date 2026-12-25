@@ -100,22 +100,21 @@ struct PageTopBar<Trailing: View>: View {
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("返回")
             }
-            VStack(alignment: .leading, spacing: 1) {
+            // 标题去圆圈单纯文字：小字标题 + 计数/副文案
+            // 同一行跟在后边，不再掉第二行、无底无边框。
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(title)
-                    .font(.system(size: 20, weight: .bold))
+                    .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 13))
+                    Text("· \(subtitle)")
+                        .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .liquidGlass(in: Capsule())
-            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+            .chromeTextShadow()
             Spacer(minLength: 8)
             trailing()
         }
@@ -133,6 +132,60 @@ extension PageTopBar where Trailing == EmptyView {
         self.subtitle = subtitle
         self.showBack = showBack
         self.trailing = { EmptyView() }
+    }
+}
+
+/// 五个根页标题行磨砂底板（照系统相册顶部）：
+/// 一整片磨砂玻璃——半透明模糊，底下内容糊着
+/// 透出来，从状态栏延伸到标题行下方，向下渐变
+/// 淡出融进内容；无硬黑边、无硬切线，不是胶囊
+/// 圆圈、不是纯黑、不是全透明液态玻璃。标题
+/// 保持小字纯文字同行计数，右边液态玻璃按键
+/// 一起浮在磨砂底板上。只加底板，不改标题。
+/// 实现：thinMaterial 磨砂 + 页面底色低不透明度
+/// 染色（深浅色自适应，浅色为浅色磨砂）+ 线性
+/// 渐变遮罩（顶部实、中段渐淡、底部全透明）。
+/// 作为标题行 background 挂载，向上偏移盖住状态栏
+/// 区（多出部分出屏无碍）。不挡触摸。
+struct AlbumTitleBackdrop: View {
+    /// 从屏幕最顶算的总高（含状态栏区）。
+    var height: CGFloat = 128
+    /// 向上盖住状态栏区的偏移（标题行顶部位置
+    /// 各页略有不同，网盘 PageTopBar 用 -54）。
+    var topOffset: CGFloat = -62
+
+    var body: some View {
+        Rectangle()
+            .fill(.thinMaterial)
+            .overlay {
+                LinearGradient(
+                    colors: [
+                        AppTheme.background.opacity(0.22),
+                        AppTheme.background.opacity(0.08),
+                        AppTheme.background.opacity(0)
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black.opacity(0.92),
+                              location: 0.55),
+                        .init(color: .black.opacity(0.45),
+                              location: 0.82),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+            // 抵消标题行左右边距，底板满屏出血；
+            // 多出部分出屏无碍（iPad 边距 24）。
+            .padding(.horizontal, -24)
+            .offset(y: topOffset)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -453,18 +506,21 @@ extension View {
 }
 
 /// 分段控件一比一照底部 Dock：透明液态玻璃轨道，
-/// 底下内容清晰透出，选中气泡深色半透明收在轨道
-/// 内四边内缩 4；气泡用 matchedGeometryEffect 只横向
-/// 滑动，高度与上下中心全程锁死（每段固定 48 高、
-/// 气泡固定 40 高居中），绝不上下窜。滑动 spring
-/// response 0.35 / dampingFraction 0.8，与 Dock 选中
-/// 气泡同量级；选中蓝字、未选中主色，颜色随滑动渐变。
+/// 选中气泡深色半透明、无白边描边，收在轨道内。
+/// 轻点切换；按住拖动气泡跟手指横滑；按住时长按
+/// 效果：气泡放大成透明液态透镜，上下超出轨道，
+/// 边缘折射高光，底下文字透过透镜放大，松手弹簧
+/// 吸附到最近一段并缩回轨道。气泡中心上下锁死。
 /// 适用于 2–4 个选项（女优/女演员、登录方式共用）。
 struct GlassSegmentedControl<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
     @Environment(\.colorScheme) private var colorScheme
-    @Namespace private var bubbleNamespace
+    /// 手指按下中（透镜展开）。
+    @State private var isPressing = false
+    /// 拖动中气泡中心 x（控件本地坐标）；nil 时停在
+    /// 当前选中段中心。
+    @State private var dragCenterX: CGFloat?
 
     init(options: [(value: T, title: String)],
          selection: Binding<T>) {
@@ -472,79 +528,196 @@ struct GlassSegmentedControl<T: Hashable>: View {
         self._selection = selection
     }
 
+    private var selectedIndex: Int {
+        options.firstIndex { $0.value == selection } ?? 0
+    }
+
     /// Dock 选中气泡：深色半透明椭圆（浅色为浅灰
-    /// 半透明），收在透明轨道内，底下内容透出来。
-    private var bubbleFill: Color {
-        colorScheme == .dark
-            ? Color.black.opacity(0.42)
-            : Color.white.opacity(0.55)
+    /// 半透明）；展开成透镜时更透明，底下文字透出。
+    private func bubbleFill(expanded: Bool) -> Color {
+        if colorScheme == .dark {
+            return Color.black.opacity(expanded ? 0.16 : 0.42)
+        }
+        return Color.white.opacity(expanded ? 0.22 : 0.55)
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options.indices, id: \.self) { index in
-                let isSelected = options[index].value == selection
-                Button {
-                    withAnimation(.spring(
-                        response: 0.35, dampingFraction: 0.8)) {
-                        selection = options[index].value
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let count = max(options.count, 1)
+            let segmentWidth = width / CGFloat(count)
+            let centerX = dragCenterX
+                ?? (segmentWidth * (CGFloat(selectedIndex) + 0.5))
+            // 展开 0→1 由 isPressing 动画驱动尺寸插值。
+            let expand: CGFloat = isPressing ? 1 : 0
+            let bubbleWidth = segmentWidth - 8 + 36 * expand
+            let bubbleHeight: CGFloat = 40 + 36 * expand
+            ZStack {
+                // 轨道：透明液态玻璃照 Dock，无实心底。
+                Capsule()
+                    .fill(Color.clear)
+                    .frame(height: 48)
+                    .liquidGlass(in: Capsule())
+                // 气泡/透镜：中心上下锁死在轨道中线，
+                // 展开时上下超出轨道且不裁切。
+                bubble(expanded: isPressing)
+                    .frame(width: bubbleWidth, height: bubbleHeight)
+                    .position(x: centerX, y: 24)
+                // 标签层在透镜上方：靠近透镜中心的字
+                // 放大（透镜放大感），最近一段变蓝。
+                HStack(spacing: 0) {
+                    ForEach(options.indices, id: \.self) { index in
+                        let labelCenter = segmentWidth
+                            * (CGFloat(index) + 0.5)
+                        let proximity = max(
+                            0, 1 - abs(centerX - labelCenter)
+                                / max(segmentWidth, 1))
+                        let isNearest = index == nearestIndex(
+                            centerX: centerX,
+                            segmentWidth: segmentWidth)
+                        Text(options[index].title)
+                            .font(.system(size: 15,
+                                          weight: .semibold))
+                            .foregroundStyle(
+                                isNearest
+                                    ? AppTheme.accent
+                                    : Color.primary.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .scaleEffect(
+                                1 + 0.22 * expand * proximity)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
                     }
-                } label: {
-                    Text(options[index].title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(isSelected
-                                         ? AppTheme.accent
-                                         : Color.primary.opacity(0.85))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(bubbleFill)
-                                    .overlay {
-                                        Capsule().stroke(
-                                            LinearGradient(
-                                                colors: [
-                                                    Color.white.opacity(
-                                                        colorScheme == .dark
-                                                            ? 0.38 : 0.85),
-                                                    Color.primary
-                                                        .opacity(0.06),
-                                                    Color.white.opacity(
-                                                        colorScheme == .dark
-                                                            ? 0.14 : 0.4)],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing),
-                                            lineWidth: 0.8)
-                                    }
-                                    .shadow(
-                                        color: .black.opacity(
-                                            colorScheme == .dark
-                                                ? 0.35 : 0.12),
-                                        radius: 5, y: 2)
-                                    .padding(4)
-                                    .matchedGeometryEffect(
-                                        id: "segmentedBubble",
-                                        in: bubbleNamespace)
-                            }
-                        }
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(
-                    isSelected ? .isSelected
-                        : AccessibilityTraits())
+                .allowsHitTesting(false)
             }
+            .frame(height: 48)
+            .contentShape(Rectangle())
+            .gesture(dragGesture(width: width,
+                                 segmentWidth: segmentWidth))
+            .animation(.spring(response: 0.35,
+                               dampingFraction: 0.8),
+                       value: isPressing)
+            .animation(.spring(response: 0.35,
+                               dampingFraction: 0.8),
+                       value: selection)
         }
         .frame(height: 48)
-        // 轨道透明液态玻璃照 Dock：无实心底、无毛玻璃，
-        // 底下照片/列表清晰透出来，靠亮边高光成形。
-        .liquidGlass(in: Capsule())
-        .animation(.spring(response: 0.35,
-                           dampingFraction: 0.8),
-                   value: selection)
+        // 透镜展开超出轨道上下边，不许被父级裁切。
+        .zIndex(isPressing ? 2 : 0)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            options.map { $0.title }.joined(separator: " / "))
+        .accessibilityValue(
+            options.indices.contains(selectedIndex)
+                ? options[selectedIndex].title : "")
+        .accessibilityAdjustableAction { direction in
+            let next: Int
+            switch direction {
+            case .increment:
+                next = min(selectedIndex + 1, options.count - 1)
+            case .decrement:
+                next = max(selectedIndex - 1, 0)
+            @unknown default:
+                next = selectedIndex
+            }
+            if options.indices.contains(next) {
+                selection = options[next].value
+            }
+        }
+    }
+
+    private func nearestIndex(centerX: CGFloat,
+                              segmentWidth: CGFloat) -> Int {
+        guard segmentWidth > 0, !options.isEmpty else { return 0 }
+        let raw = Int((centerX / segmentWidth).rounded(.down))
+        return min(max(raw, 0), options.count - 1)
+    }
+
+    /// 气泡本体：静止时深色半透明、无白边；展开时
+    /// 透明液态透镜——iOS 26 系统 glassEffect 放大
+    /// 透镜，低版本回退低不透明染色 + 折射彩边描边。
+    @ViewBuilder
+    private func bubble(expanded: Bool) -> some View {
+        let shape = Capsule()
+        if expanded {
+            if #available(iOS 26.0, *) {
+                shape.fill(bubbleFill(expanded: true))
+                    .glassEffect(.regular.interactive(), in: shape)
+                    .shadow(color: .black.opacity(0.25),
+                            radius: 10, y: 4)
+            } else {
+                shape.fill(bubbleFill(expanded: true))
+                    .overlay {
+                        // 折射彩边：青/品红双描边微错位，
+                        // 照 Dock 长按透镜边缘的色散感。
+                        shape.stroke(
+                            Color.cyan.opacity(0.55), lineWidth: 1.6)
+                            .offset(x: -1.5)
+                        shape.stroke(
+                            Color.pink.opacity(0.45), lineWidth: 1.6)
+                            .offset(x: 1.5)
+                        shape.stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.7),
+                                         Color.white.opacity(0.1),
+                                         Color.white.opacity(0.45)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                            lineWidth: 1.2)
+                    }
+                    .shadow(color: .black.opacity(0.25),
+                            radius: 10, y: 4)
+            }
+        } else {
+            shape.fill(bubbleFill(expanded: false))
+                .shadow(
+                    color: .black.opacity(
+                        colorScheme == .dark ? 0.35 : 0.12),
+                    radius: 5, y: 2)
+        }
+    }
+
+    /// 拖动手势：minimumDistance 0 按下即展开透镜
+    /// （照 Dock 长按），气泡中心跟手指横向移动并
+    /// clamp 在首尾段中心之间；松手吸附最近一段。
+    /// 轻点（几乎不动）同样走松手吸附，落点即所选段。
+    /// 本控件在浮动顶栏 overlay 里，不在滚动视图内，
+    /// 纵向拖动不会与页面滚动抢手势；横向跟随只取
+    /// location.x，手指上下移动不影响气泡中心。
+    private func dragGesture(width: CGFloat,
+                             segmentWidth: CGFloat)
+        -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if !isPressing {
+                    withAnimation(.spring(
+                        response: 0.32, dampingFraction: 0.78)) {
+                        isPressing = true
+                    }
+                }
+                let half = segmentWidth / 2
+                dragCenterX = min(
+                    max(value.location.x, half),
+                    max(width - half, half))
+            }
+            .onEnded { value in
+                let half = segmentWidth / 2
+                let endX = min(
+                    max(value.location.x, half),
+                    max(width - half, half))
+                let index = nearestIndex(
+                    centerX: endX, segmentWidth: segmentWidth)
+                withAnimation(.spring(
+                    response: 0.35, dampingFraction: 0.8)) {
+                    if options.indices.contains(index) {
+                        selection = options[index].value
+                    }
+                    dragCenterX = nil
+                    isPressing = false
+                }
+            }
     }
 }
 

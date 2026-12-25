@@ -67,12 +67,11 @@ struct LibraryView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
+            // 标题小字纯文字无圆圈，只在底下加
+            // 磨砂底板（见 header 末尾 background）。
             Text("媒体库")
-                .font(.system(size: 34, weight: .bold))
+                .font(.system(size: 21, weight: .semibold))
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .liquidGlass(in: Capsule())
                 .chromeTextShadow()
             Spacer()
             NavigationLink {
@@ -120,6 +119,7 @@ struct LibraryView: View {
             .opacity(store.isScanning || store.isScraping ? 0.45 : 1)
             .accessibilityLabel("刷新刮削")
         }
+        .background(alignment: .top) { AlbumTitleBackdrop() }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
     }
@@ -737,6 +737,17 @@ struct EntryGridView: View {
         let displayed = displayedEntries
         return ZStack(alignment: .top) {
             ScrollView {
+            // 整页位置复位：全屏穿透滚动内容从屏幕顶算，
+            // 顶部留白必须盖住状态栏+浮动顶栏(+批量截帧
+            // 钮)再留空隙。此前靠 safeAreaInset 透明间隔，
+            // 与 ignoresSafeArea 叠加后失效，整页上窜进
+            // 状态栏底下。改内容自身显式 padding：文件夹
+            // 页 190（状态栏~54+顶栏60+批量钮52+空隙），
+            // 普通网格页 126（状态栏+顶栏+空隙）；底部
+            // 132 保证滚到底最后一排完整露在 Dock 上面，
+            // 多选时 248 再让出多选栏。往上滚时封面仍可
+            // 从液态玻璃按键/Dock 底下透过。
+            VStack(alignment: .leading, spacing: 0) {
             if case .inFolder(let folderID) = moveMode {
                 subfoldersSection(parentID: folderID)
             }
@@ -787,20 +798,15 @@ struct EntryGridView: View {
                 }
                 .padding(.horizontal, AppTheme.pagePadding)
                 .padding(.top, 16)
-                .padding(.bottom, 28)
             }
+            }
+            .padding(.top, { () -> CGFloat in
+                if case .inFolder = moveMode { return 190 }
+                return 126
+            }())
+            .padding(.bottom, isSelecting ? 248 : 132)
             }
             .fullBleedScroll()
-            .safeAreaInset(edge: .top) {
-                Color.clear.frame(height: { () -> CGFloat in
-                    if case .inFolder = moveMode { return 150 }
-                    return 76
-                }())
-            }
-            .safeAreaInset(edge: .bottom) {
-                Color.clear.frame(
-                    height: isSelecting ? 196 : 96)
-            }
         }
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -964,22 +970,22 @@ struct EntryGridView: View {
     @ViewBuilder
     private func subfoldersSection(parentID: String) -> some View {
         let children = store.childUncategorizedFolders(of: parentID)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("子文件夹")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.primary)
-                Spacer()
-                Button {
-                    subfolderName = ""
-                    showCreateSubfolder = true
-                } label: {
-                    Label("新建子文件夹",
-                          systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(GlassCapsuleButtonStyle(
-                    kind: .normal, compact: true))
+        VStack(alignment: .leading, spacing: 12) {
+            // “子文件夹”文字标签去掉；新建文件夹与上方
+            // 批量截高清帧封面一样大：同满宽、同高
+            // （标签 minHeight 28 + 胶囊内边距 = 52）、
+            // 同圆角、同左右边距，液态玻璃样式。
+            Button {
+                subfolderName = ""
+                showCreateSubfolder = true
+            } label: {
+                Label("新建文件夹",
+                      systemImage: "folder.badge.plus")
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 28)
             }
+            .buttonStyle(GlassCapsuleButtonStyle(
+                kind: .normal, compact: false))
             if !children.isEmpty {
                 VStack(spacing: 8) {
                     ForEach(children) { folder in
@@ -1033,8 +1039,7 @@ struct EntryGridView: View {
             }
         }
         .padding(.horizontal, AppTheme.pagePadding)
-        .padding(.top, 16)
-        .alert("新建子文件夹", isPresented: $showCreateSubfolder) {
+        .alert("新建文件夹", isPresented: $showCreateSubfolder) {
             TextField("文件夹名字", text: $subfolderName)
             Button("新建") {
                 if store.createUncategorizedFolder(
@@ -1438,7 +1443,7 @@ struct UncategorizedView: View {
             Text("里面影片只移回未分组，子文件夹上移为"
                  + "顶层，不删影片，不动 115 源文件。")
         }
-        .alert("新建子文件夹", isPresented: Binding(
+        .alert("新建文件夹", isPresented: Binding(
             get: { subfolderParent != nil },
             set: { if !$0 { subfolderParent = nil } })
         ) {
@@ -1468,17 +1473,16 @@ struct UncategorizedView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            // 标题小字纯文字，计数同行跟在后边；
+            // 只在底下加磨砂底板。
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("未归类")
-                    .font(.system(size: 34, weight: .bold))
+                    .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text("\(store.uncategorizedCount)")
-                    .font(.system(size: 20, weight: .medium))
+                Text("· \(store.uncategorizedCount)")
+                    .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            .liquidGlass(in: Capsule())
             .chromeTextShadow()
             Spacer()
             Button {
@@ -1490,6 +1494,7 @@ struct UncategorizedView: View {
             .buttonStyle(GlassCapsuleButtonStyle(
                 kind: .normal, compact: false))
         }
+        .background(alignment: .top) { AlbumTitleBackdrop() }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
     }
@@ -1540,7 +1545,7 @@ struct UncategorizedView: View {
                             subfolderName = ""
                             subfolderParent = folder
                         } label: {
-                            Label("新建子文件夹",
+                            Label("新建文件夹",
                                   systemImage: "folder.badge.plus")
                         }
                         Button {
@@ -1669,7 +1674,7 @@ struct SearchView: View {
                         systemImage: "magnifyingglass",
                         title: "没有符合条件的影片",
                         message: "试试番号、标题或女优名字的一部分。")
-                        .padding(.top, 170)
+                        .padding(.top, 190)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(results) { entry in
@@ -1685,9 +1690,9 @@ struct SearchView: View {
                             .buttonStyle(PressScaleButtonStyle(scale: 0.97))
                         }
                     }
-                    .padding(AppTheme.pagePadding)
-                    .padding(.top, 150)
-                    .padding(.bottom, 120)
+                    .padding(.horizontal, AppTheme.pagePadding)
+                    .padding(.top, 182)
+                    .padding(.bottom, 132)
                 }
             }
             .fullBleedScroll()
@@ -2133,13 +2138,20 @@ struct ActressGridView: View {
     /// 浮动顶栏（标题+分段+可选横幅/搜索）占高，
     /// 网格首行据此留白，滚动时从液态玻璃下穿过。
     private var actressTopInset: CGFloat {
-        var inset: CGFloat = 176
-        if store.pendingClassification != nil { inset += 64 }
-        if store.isRefreshingActressInfo { inset += 34 }
+        // 浮层实际占高（从屏幕顶算）：状态栏~54 +
+        // 顶边距 8 + 标题行 44（小字标题与搜索钮
+        // 同高）+ 分段上边距 12 + 分段 48 = 166；
+        // 留白 182 给切换条下面留 16 空隙，第一排头像完整露在
+        // 切换条下面不被压（透镜展开下探 14 也不压）。
+        // 磨砂底板只盖标题行（高 128，淡出尾巴到
+        // 切换条上沿），不改留白。
+        var inset: CGFloat = 182
+        if store.pendingClassification != nil { inset += 68 }
+        if store.isRefreshingActressInfo { inset += 42 }
         if store.isScraping, !store.progressText.isEmpty {
-            inset += 48
+            inset += 56
         }
-        if showSearch { inset += 70 }
+        if showSearch { inset += 62 }
         return inset
     }
 
@@ -2208,7 +2220,7 @@ struct ActressGridView: View {
                     }
                     .padding(.horizontal, AppTheme.pagePadding)
                     .padding(.top, actressTopInset)
-                    .padding(.bottom, 120)
+                    .padding(.bottom, 132)
                 }
                 .fullBleedScroll()
                 .animation(AppAnimation.standard,
@@ -2498,12 +2510,11 @@ struct ActressGridView: View {
 
     private var header: some View {
         HStack(alignment: .center) {
+            // 标题小字纯文字无圆圈，只在底下加
+            // 磨砂底板；切换条在底板淡出下沿。
             Text("演员")
-                .font(.system(size: 34, weight: .bold))
+                .font(.system(size: 21, weight: .semibold))
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .liquidGlass(in: Capsule())
                 .chromeTextShadow()
             Spacer()
             GlassCircleButton(systemImage: showSearch
@@ -2516,6 +2527,7 @@ struct ActressGridView: View {
             }
             .accessibilityLabel(showSearch ? "关闭搜索" : "搜索演员")
         }
+        .background(alignment: .top) { AlbumTitleBackdrop() }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
     }

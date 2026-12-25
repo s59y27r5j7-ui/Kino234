@@ -1212,22 +1212,20 @@ struct SettingsView: View {
     /// 设置页标题：干净大标题 + 右侧版本号，
     /// 与媒体库等根页同一字号层级，不堆装饰。
     private var settingsHeader: some View {
-        HStack(alignment: .firstTextBaseline) {
+        // 标题去圆圈单纯小字，版本号同行跟在后边；
+        // 只在标题行底下加磨砂底板。
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("设置")
-                .font(.system(size: 34, weight: .bold))
+                .font(.system(size: 21, weight: .semibold))
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .liquidGlass(in: Capsule())
                 .chromeTextShadow()
-            Spacer()
-            Text(Self.versionText)
-                .font(.system(size: 13, weight: .medium))
+            Text("· \(Self.versionText)")
+                .font(.system(size: 14))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .liquidGlass(in: Capsule())
+            Spacer()
         }
+        .frame(minHeight: 44)
+        .background(alignment: .top) { AlbumTitleBackdrop() }
         .padding(.horizontal, 4)
         .padding(.top, 4)
     }
@@ -1571,7 +1569,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.4.9" }
+    static var versionText: String { "v2.5.0" }
 }
 
 // MARK: - 设置行组件
