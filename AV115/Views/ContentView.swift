@@ -37,8 +37,8 @@ struct ContentView: View {
                 tabView
             }
         }
-            // 重按当前标签原地不动：系统默认 re-tap 会
-            // 弹回根页，装代理拦截、直接吞掉这次点击。
+            // 重按当前 Dock 标签只退一级（不跳回根页）：
+            // TabBar 触摸拦截 + 代理双保险，见下方实现。
             .overlay {
                 TabReselectInstaller()
                     .frame(width: 0, height: 0)
@@ -240,19 +240,32 @@ struct AppLockView: View {
     }
 }
 
-// MARK: - 重按当前标签原地不动
+// MARK: - 重按当前 Dock 标签只退一级
 
-/// 系统默认重按当前标签会弹回根页；用户要求原地不动：
-/// 在第几级就停在第几级，一级都不退。SwiftUI 的
-/// selection Binding 对 re-tap 不保证回调，且现有
-/// NavigationLink 都是无值 destination 型、
-/// NavigationPath 管不住，故在 UIKit 层拦截：给
-/// UITabBarController 套一层代理，shouldSelect 发现
-/// 点的是当前标签时只 return false 吞掉点击，不做
-/// 任何导航动作；切其他标签照常转发原代理，各标签
-/// 导航栈由 TabView 各自保留、互不重置。
-/// iOS 26 Tab 与旧版 tabItem 两路底层都是
-/// UITabBarController，一并生效。
+/// 用户定版行为：在 115/阿朱/JPG 点 Dock「网盘」退到
+/// 阿朱，再点退到 115，一次只退一级；演员/未归类/
+/// 媒体库/设置同理，最外层原地不动。切到别的标签
+/// 再回来层级保留（那不是返回）。
+///
+/// 为什么换机制：2.4.5/2.4.6 只靠 UITabBarController
+/// 代理 shouldSelect return false，真机 iOS 26 上没
+/// 生效（视频实锤 JPG 点网盘直接跳回根目录）——代理
+/// 可能被 SwiftUI 在更新时换回、探针视图没进窗口层级
+/// 没装上、或 shouldSelect 对重按根本不回调。只改代理
+/// 逻辑等于再赌一次，故三层一起上：
+/// 1. 主防线：在真实 UITabBar 上装触摸拦截手势，
+///    touchesBegan 就判定点的是不是当前标签，是则
+///    立即识别并取消触摸投递，系统压根收不到这次
+///    重按、不会 popToRoot；我们自己对当前标签的
+///    导航栈 pop 一级。点其他标签手势直接失败，
+///    触摸照常交给系统切页。
+/// 2. 副防线：代理 shouldSelect 按下标判重按（不用
+///    对象恒等，iOS 26 包装 VC 可能不是同一实例），
+///    命中同样只 pop 一级并 return false。
+/// 3. 安装保障：探针进窗口后重试 + 2 秒巡检，SwiftUI
+///    重建 TabBar/换回代理时自动补装手势与代理。
+/// 手势与代理同一次点击都触发时靠时间戳去重，
+/// 只 pop 一级，绝不双退。
 private struct TabReselectInstaller: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ProbeViewController {
         ProbeViewController()
@@ -264,39 +277,98 @@ private struct TabReselectInstaller: UIViewControllerRepresentable {
     }
 
     final class ProbeViewController: UIViewController {
+        private var patrolTimer: Timer?
+        private var sceneObserver: NSObjectProtocol?
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             scheduleInstall()
+            startPatrol()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if view.window != nil {
+                scheduleInstall()
+                startPatrol()
+            }
+        }
+
+        deinit {
+            patrolTimer?.invalidate()
+            if let sceneObserver {
+                NotificationCenter.default
+                    .removeObserver(sceneObserver)
+            }
+        }
+
+        /// 巡检：SwiftUI 可能在视图更新时重建 TabBar 或
+        /// 把代理换回自己的，每 2 秒查一次、缺了补装。
+        /// 遍历层级很小，开销可忽略；回前台也立刻查。
+        private func startPatrol() {
+            if patrolTimer == nil {
+                patrolTimer = Timer.scheduledTimer(
+                    withTimeInterval: 2, repeats: true
+                ) { [weak self] _ in
+                    self?.install()
+                }
+            }
+            if sceneObserver == nil {
+                sceneObserver = NotificationCenter.default
+                    .addObserver(
+                        forName: UIScene.didActivateNotification,
+                        object: nil, queue: .main
+                    ) { [weak self] _ in
+                        self?.scheduleInstall()
+                    }
+            }
         }
 
         func scheduleInstall() {
             DispatchQueue.main.async { [weak self] in
                 self?.install()
             }
+            // 首帧 TabBar 可能还没建好，稍后再补一次。
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.6
+            ) { [weak self] in
+                self?.install()
+            }
         }
 
         private func install() {
-            guard let window = view.window,
-                  let root = window.rootViewController,
-                  let tabBar = Self.findTabBarController(in: root)
-            else { return }
+            guard let tabBar = Self.findTabBarController(
+                probeWindow: view.window) else { return }
+            // 副防线：代理（被 SwiftUI 换回就重新套，
+            // 原代理转发，selection 绑定行为不丢）。
             if !(tabBar.delegate is TabDelegateProxy) {
                 let proxy = TabDelegateProxy(
                     original: tabBar.delegate)
-                // 切到此前未建导航栈的标签后补装滑动返回。
                 proxy.onDidSelect = { [weak self] in
                     self?.scheduleInstall()
                 }
-                // 代理是 weak 引用，用关联对象保活。
                 objc_setAssociatedObject(
-                    tabBar, &TabDelegateProxy.associationKey, proxy,
-                    .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                    tabBar, &TabDelegateProxy.associationKey,
+                    proxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
                 tabBar.delegate = proxy
+            }
+            // 主防线：TabBar 触摸拦截手势，只装一次；
+            // TabBar 被重建时巡检会给新 TabBar 补装。
+            let bar = tabBar.tabBar
+            let installed = (bar.gestureRecognizers ?? [])
+                .contains { $0.name == DockTapGestureRecognizer.name }
+            if !installed {
+                let tap = DockTapGestureRecognizer()
+                tap.tabBarController = tabBar
+                bar.addGestureRecognizer(tap)
             }
             // 全局滑动返回：给每个标签的导航栈装上
             // （含已呈现 sheet 里的导航栈）。
-            for nav in Self.findAllNavigationControllers(in: root) {
-                SwipeBackInstaller.install(on: nav)
+            if let root = bar.window?.rootViewController {
+                for nav in Self.findAllNavigationControllers(
+                    in: root) {
+                    SwipeBackInstaller.install(on: nav)
+                }
             }
         }
 
@@ -315,6 +387,44 @@ private struct TabReselectInstaller: UIViewControllerRepresentable {
             return result
         }
 
+        /// 从所有窗口找 UITabBarController：探针自己的
+        /// 窗口优先，再扫全部 scene 的窗口；VC 层级里
+        /// 找不到时，从视图层级找 UITabBar 再沿响应链
+        /// 回溯（iOS 26 Tab 包装层级与旧版不同，
+        /// 两路都查才稳）。
+        private static func findTabBarController(
+            probeWindow: UIWindow?) -> UITabBarController? {
+            var windows: [UIWindow] = []
+            if let probeWindow { windows.append(probeWindow) }
+            for scene in UIApplication.shared.connectedScenes {
+                guard let windowScene = scene as? UIWindowScene
+                else { continue }
+                for window in windowScene.windows
+                where !windows.contains(where: { $0 === window }) {
+                    windows.append(window)
+                }
+            }
+            for window in windows {
+                if let root = window.rootViewController,
+                   let found = findTabBarController(in: root) {
+                    return found
+                }
+            }
+            for window in windows {
+                if let bar = findTabBar(in: window) {
+                    var responder: UIResponder? = bar
+                    while let current = responder {
+                        if let tabBar =
+                            current as? UITabBarController {
+                            return tabBar
+                        }
+                        responder = current.next
+                    }
+                }
+            }
+            return nil
+        }
+
         private static func findTabBarController(
             in vc: UIViewController) -> UITabBarController? {
             if let tabBar = vc as? UITabBarController {
@@ -330,6 +440,136 @@ private struct TabReselectInstaller: UIViewControllerRepresentable {
             }
             return nil
         }
+
+        private static func findTabBar(
+            in view: UIView) -> UITabBar? {
+            if let bar = view as? UITabBar { return bar }
+            for subview in view.subviews {
+                if let found = findTabBar(in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
+    }
+}
+
+/// Dock 重按退一级的共享执行器：手势与代理都走这里，
+/// 0.3 秒内第二次调用视为同一次点击的重复触发、
+/// 直接忽略，防双退；人手连点两下退两级间隔通常
+/// 大于 0.3 秒，不受影响。
+private enum DockReselectPopper {
+    private static var lastPopAt: Date = .distantPast
+
+    static func popOneLevel(
+        in tabBarController: UITabBarController) {
+        let now = Date()
+        guard now.timeIntervalSince(lastPopAt) > 0.3
+        else { return }
+        guard let selected =
+                tabBarController.selectedViewController,
+              selected.presentedViewController == nil,
+              let nav = findNavigationController(in: selected),
+              nav.viewControllers.count > 1,
+              nav.transitionCoordinator == nil
+        else { return }
+        lastPopAt = now
+        nav.popViewController(animated: true)
+    }
+
+    /// 当前标签子树里的导航栈：演员/网盘在 ContentView
+    /// 包了 NavigationStack，媒体库/未归类/设置在各自
+    /// 根视图内。多个时取栈最深的（正在用的那条）。
+    private static func findNavigationController(
+        in vc: UIViewController) -> UINavigationController? {
+        var candidates: [UINavigationController] = []
+        func walk(_ current: UIViewController) {
+            if let nav = current as? UINavigationController {
+                candidates.append(nav)
+            }
+            for child in current.children { walk(child) }
+        }
+        walk(vc)
+        return candidates.max {
+            $0.viewControllers.count < $1.viewControllers.count
+        }
+    }
+}
+
+/// TabBar 触摸拦截：touchesBegan 当场判定。点当前
+/// 标签 -> 立即识别 + cancelsTouchesInView 取消投递，
+/// 系统收不到重按、不会跳回根目录，我们 pop 一级；
+/// 点其他标签 -> 立即失败，触摸原样交给系统切页，
+/// Dock 外观与切页手感零改动。
+private final class DockTapGestureRecognizer:
+    UIGestureRecognizer {
+    static let name = "dockReselectPopOne"
+    weak var tabBarController: UITabBarController?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        name = Self.name
+        cancelsTouchesInView = true
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    convenience init() {
+        self.init(target: nil, action: nil)
+    }
+
+    override func touchesBegan(
+        _ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tabBarController,
+              let bar = view as? UITabBar,
+              let touch = touches.first,
+              let index = itemIndex(
+                  at: touch.location(in: bar), in: bar),
+              index == tabBarController.selectedIndex
+        else {
+            state = .failed
+            return
+        }
+        state = .recognized
+        DockReselectPopper.popOneLevel(in: tabBarController)
+    }
+
+    override func touchesMoved(
+        _ touches: Set<UITouch>, with event: UIEvent) {}
+    override func touchesEnded(
+        _ touches: Set<UITouch>, with event: UIEvent) {}
+    override func touchesCancelled(
+        _ touches: Set<UITouch>, with event: UIEvent) {
+        state = .cancelled
+    }
+
+    /// 触点落在第几个标签：优先用 TabBar 里按钮子视图
+    /// 的真实 frame（iOS 26 悬浮 Dock 按钮区不等于
+    /// 整条宽度等分），找不到再按条宽等分兜底。
+    private func itemIndex(at point: CGPoint,
+                           in bar: UITabBar) -> Int? {
+        let itemCount = bar.items?.count ?? 0
+        guard itemCount > 0 else { return nil }
+        let buttons = bar.subviews
+            .filter { $0 is UIControl && !$0.isHidden
+                && $0.alpha > 0.01 }
+            .sorted { $0.frame.minX < $1.frame.minX }
+        if buttons.count == itemCount {
+            for (index, button) in buttons.enumerated()
+            where button.frame.insetBy(dx: -6, dy: -10)
+                .contains(point) {
+                return index
+            }
+            // 点在按钮缝隙：按最近按钮中心归属。
+            return buttons.enumerated().min {
+                abs($0.element.frame.midX - point.x)
+                    < abs($1.element.frame.midX - point.x)
+            }?.offset
+        }
+        guard bar.bounds.width > 0 else { return nil }
+        let segment = bar.bounds.width / CGFloat(itemCount)
+        let index = Int(point.x / segment)
+        return min(max(index, 0), itemCount - 1)
     }
 }
 
@@ -347,10 +587,17 @@ private final class TabDelegateProxy: NSObject,
     func tabBarController(
         _ tabBarController: UITabBarController,
         shouldSelect viewController: UIViewController) -> Bool {
-        if viewController === tabBarController.selectedViewController {
-            // 重按当前标签原地不动：只 return false 吞掉
-            // 点击，绝不退栈、绝不回根页；返回上一级
-            // 只走返回钮/左滑（各退一级）。
+        // 按下标判重按，不用对象恒等：iOS 26 Tab 的
+        // 包装 VC 与 selectedViewController 可能不是
+        // 同一实例，恒等判断会漏、系统就跳回根目录。
+        let index = tabBarController.viewControllers?
+            .firstIndex(of: viewController)
+        if index == tabBarController.selectedIndex
+            || viewController
+                === tabBarController.selectedViewController {
+            // 重按当前标签只退一级，return false 阻止
+            // 系统 popToRoot；与手势同触发时去重防双退。
+            DockReselectPopper.popOneLevel(in: tabBarController)
             return false
         }
         return original?.tabBarController?(
@@ -1043,7 +1290,6 @@ struct SettingsView: View {
                 icon: "square.and.arrow.up.fill", iconColor: .green,
                 title: store.isBackupWorking
                     ? "正在打包备份…" : "导出备份（全部封面+信息）",
-                kind: .primary,
                 disabled: store.isBackupWorking) {
                 Task {
                     do {
@@ -1059,7 +1305,7 @@ struct SettingsView: View {
             SettingsDivider()
             SettingsButtonRow(
                 icon: "square.and.arrow.down.fill", iconColor: .blue,
-                title: "导入备份包", kind: .normal,
+                title: "导入备份包",
                 disabled: store.isBackupWorking
                     || store.isScanning || store.isScraping) {
                 showBackupImporter = true
@@ -1091,7 +1337,6 @@ struct SettingsView: View {
                 Spacer()
                 Toggle("", isOn: $followDeviceOrientation)
                     .labelsHidden()
-                    .tint(Color.accentColor)
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 52)
@@ -1104,23 +1349,21 @@ struct SettingsView: View {
             title: "刮削与兜底数据源", icon: "wand.and.stars",
             iconColor: .teal,
             footer: "JavDB 接口刮削需要登录账号，不登录会全部刮削失败。JavDB 失败后依次尝试各兜底源，番号严格一致且封面能下载才采用；刮削时请开 VPN，成功后封面与信息缓存在本机。") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    SettingsIcon(
-                        systemImage: "antenna.radiowaves.left.and.right",
-                        color: .teal)
-                    Text("刮削来源")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.primary)
-                    Spacer()
+            HStack(spacing: 12) {
+                SettingsIcon(systemImage: "antenna.radiowaves.left.and.right",
+                             color: .teal)
+                Text("刮削来源")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Picker("刮削来源", selection: $scrapeSource) {
+                    Text("API 优先").tag("apiFirst")
+                    Text("仅网页").tag("webOnly")
                 }
-                GlassSegmentedControl(
-                    options: [(value: "apiFirst", title: "API 优先"),
-                              (value: "webOnly", title: "仅网页")],
-                    selection: $scrapeSource)
+                .pickerStyle(.menu)
+                .labelsHidden()
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
             .frame(minHeight: 52)
             .hitRect()
             ForEach(Array(FallbackSource.allCases.enumerated()),
@@ -1248,7 +1491,6 @@ struct SettingsView: View {
                     if target != isOn { onChange(target) }
                 }))
                 .labelsHidden()
-                .tint(Color.accentColor)
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
@@ -1319,7 +1561,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.4.6" }
+    static var versionText: String { "v2.4.7" }
 }
 
 // MARK: - 设置行组件
@@ -1398,45 +1640,27 @@ struct SettingsRow: View {
     }
 }
 
-/// 设置按钮行：整行玻璃行样式（GlassRowButtonStyle），
-/// 标题色按 kind：primary 强调色加粗、normal 主色、
-/// destructive 红字（destructive=true 等同 .destructive，
-/// 旧调用点不用改）。行高 52，热区整行。
+/// 设置按钮行。
 struct SettingsButtonRow: View {
     let icon: String
     let iconColor: Color
     let title: String
     var destructive: Bool = false
-    var kind: GlassButtonKind = .normal
     var disabled: Bool = false
     var action: () -> Void
-
-    private var effectiveKind: GlassButtonKind {
-        destructive ? .destructive : kind
-    }
-
-    private var titleColor: Color {
-        switch effectiveKind {
-        case .primary, .selected: return Color.accentColor
-        case .destructive: return Color.red
-        case .normal: return Color.primary
-        }
-    }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 SettingsIcon(systemImage: icon, color: iconColor)
                 Text(title)
-                    .font(.system(
-                        size: 15,
-                        weight: effectiveKind == .primary
-                            ? .semibold
-                            : effectiveKind == .destructive
-                                ? .regular : .medium))
-                    .foregroundStyle(titleColor)
+                    .font(.system(size: 15,
+                                  weight: destructive ? .regular
+                                      : .medium))
+                    .foregroundStyle(destructive ? Color.red
+                                     : Color.accentColor)
                 Spacer()
-                if effectiveKind != .destructive {
+                if !destructive {
                     Image(systemName: "chevron.right")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
@@ -1446,7 +1670,7 @@ struct SettingsButtonRow: View {
             .frame(minHeight: 52)
             .hitRect()
         }
-        .buttonStyle(GlassRowButtonStyle())
+        .buttonStyle(PressScaleButtonStyle(scale: 0.99))
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
     }
@@ -1479,7 +1703,6 @@ struct SourceToggleView: View {
             Spacer()
             Toggle("", isOn: $enabled.animation(AppAnimation.quick))
                 .labelsHidden()
-                .tint(Color.accentColor)
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 52)

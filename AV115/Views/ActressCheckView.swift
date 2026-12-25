@@ -86,7 +86,7 @@ struct ActressCheckView: View {
         ActressCheckDriveSort.filename.rawValue
 
     /// 下边目录路径栈：根目录 115 起，点文件夹进一层，
-    /// 点路径任意一层跳回去。每次打开从根目录开始，
+    /// 标题行返回键退一层（无独立路径栏）。每次打开从根目录开始，
     /// 不记上次位置（避免进错演员的文件夹对不上）。
     @State private var path: [(cid: String, name: String)] =
         [("0", "115")]
@@ -271,9 +271,11 @@ struct ActressCheckView: View {
     /// 胶囊本身，胶囊外触摸全部落到底层演员页。
     private func collapsedPill(containerSize: CGSize)
         -> some View {
-        // 胶囊顶部偏移范围 8...(容器高-170)：底部留出
-        // 标签栏 + 胶囊自身高度，不会被标签栏盖住。
-        let maxOffset = max(0, containerSize.height - 178)
+        // 胶囊可拖到容器最底部：容器本身已在底部 Dock
+        // 上方（安全区内），底部只留胶囊高 46 + 顶部
+        // padding 8 + 6 间距，胶囊底边贴近 Dock 上沿
+        // 停住，不再卡在半空挡演员名字，也不盖 Dock。
+        let maxOffset = max(0, containerSize.height - 60)
         return HStack(spacing: 8) {
             Text("核对影片 · \(actressName) · 已选 \(selected.count) 项")
                 .font(.system(size: 15, weight: .semibold))
@@ -391,10 +393,32 @@ struct ActressCheckView: View {
     private var bottomCard: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("115 网盘")
+                // 返回键塞进标题行（不另占一行路径栏）：
+                // 深层才出现，点一次退一级；根目录不占位，
+                // 标题行与上边同高，列表多露一行文件。
+                if path.count > 1 {
+                    Button {
+                        goBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14,
+                                          weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .liquidGlass(in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoading)
+                    .opacity(isLoading ? 0.45 : 1)
+                    .accessibilityLabel("返回上一级")
+                }
+                Text(path.count > 1
+                     ? "115 网盘 · \(path.last?.name ?? "")"
+                     : "115 网盘")
                     .font(.system(size: 17, weight: .semibold))
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.tail)
                 Text("\(visibleItems.count) 个")
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
@@ -434,9 +458,6 @@ struct ActressCheckView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            pathBar
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
             Divider()
             bottomContent
         }
@@ -486,66 +507,6 @@ struct ActressCheckView: View {
                 }
             }
         }
-    }
-
-    /// 路径栏：左返回上一级，路径每层可点跳转，
-    /// 当前层加粗；路径太长横向滑动并滚到当前层。
-    private var pathBar: some View {
-        HStack(spacing: 6) {
-            GlassCircleButton(systemImage: "chevron.left",
-                              size: 44) {
-                goBack()
-            }
-            .disabled(path.count <= 1 || isLoading)
-            .opacity(path.count <= 1 || isLoading ? 0.45 : 1)
-            .accessibilityLabel("返回上一级")
-
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(path.enumerated()),
-                                id: \.offset) { index, crumb in
-                            if index > 0 {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 10,
-                                                  weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button {
-                                jumpToPath(index: index)
-                            } label: {
-                                Text(crumb.name)
-                                    .font(.system(
-                                        size: 14,
-                                        weight: index == path.count - 1
-                                            ? .semibold : .regular))
-                                    .foregroundStyle(
-                                        index == path.count - 1
-                                        ? Color.primary
-                                        : Color.accentColor)
-                                    .lineLimit(1)
-                                    .padding(.vertical, 10)
-                                    .hitRect()
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(index == path.count - 1
-                                      || isLoading)
-                            .id(index)
-                        }
-                    }
-                    .padding(.trailing, 8)
-                }
-                .onChange(of: path.count) { count in
-                    withAnimation(AppAnimation.quick) {
-                        proxy.scrollTo(count - 1, anchor: .trailing)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 4)
-        .frame(height: 52)
-        .liquidGlass(in: RoundedRectangle(
-            cornerRadius: 16, style: .continuous))
     }
 
     @ViewBuilder
@@ -740,12 +701,6 @@ struct ActressCheckView: View {
     private func goBack() {
         guard path.count > 1, !isLoading else { return }
         path.removeLast()
-        Task { await loadCurrent() }
-    }
-
-    private func jumpToPath(index: Int) {
-        guard index < path.count - 1, !isLoading else { return }
-        path = Array(path.prefix(index + 1))
         Task { await loadCurrent() }
     }
 

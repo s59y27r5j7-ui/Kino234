@@ -430,7 +430,6 @@ struct BrowserView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 10)
-            Divider()
             HStack(spacing: 12) {
                 HStack(spacing: 4) {
                     Text("导入至：")
@@ -465,11 +464,26 @@ struct BrowserView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        // 导入栏全宽，材质背景满幅（含横屏
-        // 侧边安全区下不露边）。
+        // 导入栏全宽，背景整块铺满并向下延伸到屏幕底
+        // （盖住 Dock 周围与下方的空隙，文件行不再从
+        // 导入区/Dock 缝里透出来）；顶部 48pt 渐变淡出
+        // 代替硬分割线，列表滚到下面渐渐没入底色。
+        // Dock 本身样子不动，只是它底下垫的是实底。
         .frame(maxWidth: AppTheme.pageMaxWidth)
         .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial)
+        .background {
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [AppTheme.cardBackground.opacity(0),
+                             AppTheme.cardBackground],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(height: 48)
+                AppTheme.cardBackground
+            }
+            .padding(.top, -48)
+            .padding(.bottom, -320)
+            .allowsHitTesting(false)
+        }
     }
 
     // MARK: 加载

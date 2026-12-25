@@ -1278,7 +1278,8 @@ struct EntryGridView: View {
 // MARK: - 未归类
 
 /// 「批量截高清帧封面」按钮+进度：未归类主页截全部
-/// 未归类（含文件夹内），文件夹页只截该文件夹。
+/// 未归类（含文件夹内），文件夹页只截该文件夹；点击
+/// 即执行当前范围全部影片，有封面也重截覆盖。
 /// 手动触发，不自动跑；运行中显示第几部/共几部与取消。
 struct BatchFrameCoverBar: View {
     @EnvironmentObject private var store: LibraryStore
@@ -1299,6 +1300,10 @@ struct BatchFrameCoverBar: View {
             .buttonStyle(GlassCapsuleButtonStyle(
                 kind: .primary, compact: false))
             .disabled(store.isBatchFrameCoverRunning)
+            Text("点击即截当前范围全部影片，已有封面也会"
+                 + "重新截并覆盖，失败保留旧封面。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             if let text = store.batchFrameCoverProgressText {
                 HStack(spacing: 8) {
                     if store.isBatchFrameCoverRunning {

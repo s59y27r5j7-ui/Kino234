@@ -401,12 +401,11 @@ extension View {
     }
 }
 
-/// 一体液态玻璃分段控件：整条玻璃轨道 + 比轨道更高、
-/// 上下凸出的选中气泡（浅色白泡/深色浅炭灰泡，
-/// 高光描边 + 柔影），切换时气泡弹性滑动。
-/// 容器高 58 容纳 54 气泡，轨道 44 居中，布局不跳；
-/// 宽度撑满父容器（调用方给横向 padding），
-/// 适用于 2–4 个选项。
+/// 分段控件照底部 Dock 做：整条半透明玻璃胶囊轨道，
+/// 选中气泡收在轨道里面（四边各留 4 内缩，不探出），
+/// 气泡是略亮的玻璃填充 + 细高光描边 + 柔影，选中
+/// 蓝字、未选中主色，切换时气泡在轨道内弹性滑动。
+/// 总高 48 与 Dock 胶囊同量级，适用于 2–4 个选项。
 struct GlassSegmentedControl<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
@@ -422,26 +421,26 @@ struct GlassSegmentedControl<T: Hashable>: View {
         options.firstIndex { $0.value == selection } ?? 0
     }
 
-    private var bubbleFill: LinearGradient {
-        if colorScheme == .dark {
-            return LinearGradient(
-                colors: [Color(white: 0.34), Color(white: 0.24)],
-                startPoint: .top, endPoint: .bottom)
-        }
-        return LinearGradient(
-            colors: [Color.white, Color.white.opacity(0.92)],
-            startPoint: .top, endPoint: .bottom)
+    /// Dock 选中气泡填充：浅色是带一点蓝灰的亮玻璃，
+    /// 深色是比轨道亮一档的炭灰玻璃，都半透明，
+    /// 不是探出轨道的实心白块。
+    private var bubbleFill: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.18)
+            : Color(red: 0.88, green: 0.92, blue: 0.97)
+                .opacity(0.92)
     }
 
     var body: some View {
         GeometryReader { geometry in
             let count = max(options.count, 1)
-            // 轨道内左右各留 4，气泡宽 = 单段宽。
+            // 轨道内左右各留 4，气泡宽 = 单段宽，
+            // 气泡高 40 收在 48 轨道内上下各留 4。
             let segmentWidth = max(geometry.size.width - 8, 0)
                 / CGFloat(count)
             ZStack(alignment: .leading) {
                 Color.clear
-                    .frame(height: 44)
+                    .frame(height: 48)
                     .liquidGlass(in: Capsule())
 
                 Capsule()
@@ -451,23 +450,27 @@ struct GlassSegmentedControl<T: Hashable>: View {
                             LinearGradient(
                                 colors: [
                                     Color.white.opacity(
-                                        colorScheme == .dark ? 0.45 : 0.9),
-                                    Color.primary.opacity(0.08),
+                                        colorScheme == .dark
+                                            ? 0.35 : 0.85),
+                                    Color.primary.opacity(0.06),
                                     Color.white.opacity(
-                                        colorScheme == .dark ? 0.18 : 0.5)],
+                                        colorScheme == .dark
+                                            ? 0.12 : 0.4)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing),
                             lineWidth: 0.8)
                     }
                     .shadow(color: .black.opacity(
-                                colorScheme == .dark ? 0.45 : 0.18),
-                            radius: 8, y: 3)
-                    .frame(width: segmentWidth, height: 54)
-                    .offset(x: 4 + segmentWidth * CGFloat(selectedIndex))
+                                colorScheme == .dark ? 0.35 : 0.12),
+                            radius: 5, y: 2)
+                    .frame(width: segmentWidth, height: 40)
+                    .offset(x: 4 + segmentWidth
+                            * CGFloat(selectedIndex), y: 4)
 
                 HStack(spacing: 0) {
                     ForEach(options.indices, id: \.self) { index in
-                        let isSelected = options[index].value == selection
+                        let isSelected = options[index].value
+                            == selection
                         Button {
                             selection = options[index].value
                         } label: {
@@ -478,25 +481,28 @@ struct GlassSegmentedControl<T: Hashable>: View {
                                         ? .semibold : .medium))
                                 .foregroundStyle(isSelected
                                                  ? AppTheme.accent
-                                                 : Color.primary.opacity(0.8))
+                                                 : Color.primary
+                                                    .opacity(0.85))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 58)
+                                .frame(height: 48)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(
-                            isSelected ? .isSelected : AccessibilityTraits())
+                            isSelected ? .isSelected
+                                : AccessibilityTraits())
                     }
                 }
                 .padding(.horizontal, 4)
             }
-            .frame(height: 58)
-            .animation(.spring(response: 0.38, dampingFraction: 0.82),
+            .frame(height: 48)
+            .animation(.spring(response: 0.38,
+                               dampingFraction: 0.82),
                        value: selection)
         }
-        .frame(height: 58)
+        .frame(height: 48)
     }
 }
 

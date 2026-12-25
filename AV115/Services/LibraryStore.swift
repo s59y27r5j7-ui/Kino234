@@ -1364,11 +1364,13 @@ final class LibraryStore: ObservableObject {
     /// 正在批量截帧的番号（手动读取同条时避让）。
     private(set) var batchFrameCoverCurrentCode: String?
 
-    /// 手动批量截高清帧作主封面：对未识别且无封面/只有
-    /// 115 小图、还没帧封面的影片串行逐个截，已有帧封面
-    /// 跳过，失败跳过并汇总，可取消。
+    /// 手动批量截高清帧作主封面：用户点按钮就执行，
+    /// 当前范围全部影片串行逐个截，不管已有高清封面/
+    /// 帧封面，截成功才覆盖旧封面，失败保留旧封面并
+    /// 汇总，可取消。只改这个未归类按钮的范围，演员
+    /// 长按批量（没封面缓存才处理）与导入截帧不变。
     /// - Parameter folderID: nil 截全部未归类（含文件夹内），
-    ///   非 nil 只截该文件夹内的。
+    ///   非 nil 只截该文件夹（含子文件夹）内的全部影片。
     func startBatchFrameCovers(folderID: String? = nil) {
         guard batchFrameCoverTask == nil else { return }
         guard isLoggedIn else {
@@ -1384,22 +1386,34 @@ final class LibraryStore: ObservableObject {
         let subtree = folderID.map {
             uncategorizedFolderSubtreeIDs($0)
         }
-        let codes = entries.filter { entry in
+        // 范围只按所在位置定，不再按有没有封面筛：
+        // 文件夹页 = 该文件夹子树全部影片；未归类主页 =
+        // 全部未归类（未识别散片 + 各文件夹内影片）。
+        // 无 pickcode 的文件取不到直链，计入跳过不入队。
+        let scoped = entries.filter { entry in
             if let subtree {
                 guard let id = entry.uncategorizedFolderID,
                       subtree.contains(id) else { return false }
+            } else {
+                guard !entry.isIdentified
+                    || entry.uncategorizedFolderID != nil
+                else { return false }
             }
-            return needsBatchFrameCover(entry)
+            return true
+        }
+        let codes = scoped.filter {
+            $0.files.contains { !$0.pickcode.isEmpty }
         }.map { $0.id }
         guard !codes.isEmpty else {
             batchFrameCoverProgressText =
-                "没有需要截帧的影片（已有高清封面或帧封面）。"
+                "当前范围没有可截帧的影片。"
             return
         }
         batchFrameCoverCancelled = false
         isBatchFrameCoverRunning = true
         batchFrameCoverProgressText =
-            "准备批量截高清帧封面，共 \(codes.count) 部…"
+            "准备批量截高清帧封面，共 \(codes.count) 部"
+            + "（已有封面也会重新截、成功才覆盖）…"
         batchFrameCoverTask = Task { [weak self] in
             await self?.runBatchFrameCoverQueue(codes)
         }
@@ -1453,8 +1467,13 @@ final class LibraryStore: ObservableObject {
             if batchFrameCoverCancelled || Task.isCancelled {
                 break
             }
+            // 队列里不再按封面复筛：入队即执行，只有条目
+            // 已被删/文件没了 pickcode/正被手动读取占用
+            // 才跳过。截帧失败 captureFrameCover 不写
+            // 封面，旧封面原样保留。
             guard let entry = entry(code: code),
-                  needsBatchFrameCover(entry),
+                  entry.files.contains(
+                      where: { !$0.pickcode.isEmpty }),
                   !pan115ThumbBackfillCodes.contains(code)
             else {
                 skipped += 1
