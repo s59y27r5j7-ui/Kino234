@@ -284,6 +284,15 @@ struct LibraryEntry: Identifiable, Codable, Equatable {
     var manualCategoryActress: String? = nil
     /// 手动归类最后修改时间（备份合并判断用）。旧缓存无此字段。
     var manualCategoryUpdatedAt: Date? = nil
+    /// 演员核对页手动摘出标记：用户在双屏查重时把本文件
+    /// 从原归类条目摘到未归类（或选了已识别文件降回
+    /// 未归类）。正常网盘导入/重扫时据此只刷新本条目
+    /// 文件信息，不再按番号自动并回原条目；手动匹配
+    /// 合并/单独刮削后清除。旧缓存/旧备份无此字段，
+    /// Optional 兼容解码，随整条目 Codable 进备份。
+    var isCheckExtracted: Bool? = nil
+
+    var checkExtracted: Bool { isCheckExtracted == true }
 
     /// 女优分类归属：手动归类优先，其次实际主演。
     var effectiveCategoryActress: String? {

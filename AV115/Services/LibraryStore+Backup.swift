@@ -72,7 +72,7 @@ extension LibraryStore {
             magic: KinoBackupManifest.magicValue,
             formatVersion: KinoBackupManifest.currentFormatVersion,
             exportedAt: Date(),
-            appVersion: "2.4.4",
+            appVersion: "2.4.5",
             entries: entries,
             unrecognizedFiles: unrecognizedFiles,
             uncategorizedFolders: uncategorizedFolders,
@@ -555,6 +555,12 @@ extension LibraryStore {
             if entries[index].isManuallyMatched == nil {
                 entries[index].isManuallyMatched =
                     backupEntry.isManuallyMatched
+            }
+            // 核对摘出标记：本地没有才采用备份的，
+            // 恢复编辑完的新备份后正常导入不并回去。
+            if entries[index].isCheckExtracted == nil {
+                entries[index].isCheckExtracted =
+                    backupEntry.isCheckExtracted
             }
         }
         entries.sort { $0.code < $1.code }

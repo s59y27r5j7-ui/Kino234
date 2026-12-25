@@ -2129,6 +2129,8 @@ struct ActressGridView: View {
     @State private var editorTarget: ActressAvatarEditTarget?
     /// 长按批量补封面的待确认计划（按封面缓存判定）。
     @State private var batchCoverPlan: ActressBatchCoverPlan?
+    /// 长按「核对影片」双屏页目标。
+    @State private var checkTarget: ActressCheckTarget?
 
     // 自适应列数：iPad regular 头像更大，头像保持 1:1。
     private var columns: [GridItem] {
@@ -2257,6 +2259,12 @@ struct ActressGridView: View {
         .toolbar(.hidden, for: .navigationBar)
         .animation(AppAnimation.standard, value: showSearch)
         .animation(AppAnimation.standard, value: selectedCategory)
+        .sheet(item: $checkTarget) { target in
+            ActressCheckView(actressName: target.name)
+                .environmentObject(store)
+                .liquidGlassSheet()
+                .presentationDetents([.large])
+        }
         .sheet(item: $editorTarget) { target in
             ActressAvatarEditorView(target: target)
                 .environmentObject(store)
@@ -2310,13 +2318,19 @@ struct ActressGridView: View {
         return text
     }
 
-    /// 长按卡片菜单：编辑头像 / 批量补封面（只处理
-    /// 没有封面缓存的）/ 改分类 / 删自定义头像。
+    /// 长按卡片菜单：核对影片 / 编辑头像 / 批量补封面
+    /// （只处理没有封面缓存的）/ 改分类 / 删自定义头像。
     /// 普通点按与归类点选不受影响（长按才出菜单）。
     @ViewBuilder
     private func actressMenu(
         _ group: (value: String, entries: [LibraryEntry])
     ) -> some View {
+        Button {
+            checkTarget = ActressCheckTarget(name: group.value)
+        } label: {
+            Label("核对影片", systemImage: "rectangle.split.1x2")
+        }
+        .disabled(store.isActressBatchCoverBusy)
         Button {
             editorTarget = ActressAvatarEditTarget(
                 name: group.value, entries: group.entries)
