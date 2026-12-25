@@ -108,6 +108,10 @@ struct PageTopBar<Trailing: View>: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    // 标题优先级最低：空间不够先截标题，
+                    // 不许挤压右侧按键（曾把「选择」胶囊
+                    // 挤成竖空胶囊、字消失）。
+                    .layoutPriority(-1)
                 if let subtitle {
                     // 部数/副文案保全不截断：窄屏先截标题，
                     // 「· 191 部」完整露出不被右侧按键挤掉。
@@ -121,7 +125,13 @@ struct PageTopBar<Trailing: View>: View {
             }
             .chromeTextShadow()
             Spacer(minLength: 8)
+            // 右侧按键定死自然尺寸、优先级最高：新建/
+            // 选择/排序/取消完整显示，永不被标题和
+            // 部数挤压变形。其他调用处 trailing 为空，
+            // 不受影响。
             trailing()
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
         }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)

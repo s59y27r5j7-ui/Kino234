@@ -9,6 +9,9 @@ import UIKit
 struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var playbackRequest: PlaybackRequest?
+    /// 上次随机播放抽中的条目 id：再点随机时避开
+    /// 同一部（池里大于 1 部时），退出再点重新抽。
+    @State private var lastRandomEntryID: String?
     /// 首页识别影片预览行与完整识别影片页共用同一
     /// 排序，就在首页控制：内页不设排序菜单，只跟随
     /// 这里的选择。canonical 键 library-home，旧内页
@@ -67,15 +70,23 @@ struct LibraryView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            // 无标题无磨砂底板：左页面图标圆钮，
-            // 右搜索/排序/刷新三个等大等距圆钮，
-            // 左右边距与内容对齐。
-            Image(systemName: "play.rectangle.fill")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: 44, height: 44)
-                .liquidGlass(in: Circle())
-                .accessibilityHidden(true)
+            // 无标题无磨砂底板：左小电视圆钮点按随机
+            // 播放（只在识别影片里抽），右搜索/排序/
+            // 刷新三个等大等距圆钮，左右边距与内容
+            // 对齐。图标外观/尺寸/位置不变，只加功能。
+            Button {
+                playRandomIdentified()
+            } label: {
+                Image(systemName: "play.rectangle.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .frame(width: 44, height: 44)
+                    .liquidGlass(in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .disabled(store.identifiedEntries.isEmpty)
+            .accessibilityLabel("随机播放")
             Spacer()
             NavigationLink {
                 // 搜索结果跟随首页排序（与识别影片行/内页
@@ -223,6 +234,27 @@ struct LibraryView: View {
         if let file {
             playbackRequest = PlaybackRequest(code: entry.id, file: file)
         }
+    }
+
+    /// 小电视随机播放：只从识别影片（JavDB 刮削过、
+    /// identifiedEntries）里抽，未归类不参与；只抽
+    /// 有可播放文件的，池为空直接无操作不崩溃。
+    /// 大于 1 部时避开上次抽中的，退出播放后再点
+    /// 重新随机。播放走现有 play() 路径（有进度
+    /// 续播、无进度播首选文件），不新写播放器。
+    private func playRandomIdentified() {
+        let pool = store.identifiedEntries.filter {
+            $0.preferredPlayableFile != nil
+        }
+        guard !pool.isEmpty else { return }
+        var candidates = pool
+        if pool.count > 1, let lastRandomEntryID {
+            let filtered = pool.filter { $0.id != lastRandomEntryID }
+            if !filtered.isEmpty { candidates = filtered }
+        }
+        guard let entry = candidates.randomElement() else { return }
+        lastRandomEntryID = entry.id
+        play(entry, progress: store.progress(for: entry.id))
     }
 
     private func recentCardWidth(_ screenWidth: CGFloat) -> CGFloat {
@@ -835,6 +867,9 @@ struct EntryGridView: View {
                     }
                     .buttonStyle(GlassCapsuleButtonStyle(
                         kind: .normal, compact: false))
+                    // 胶囊定死自然尺寸，不被顶栏挤压
+                    // （与「选择」同一修法）。
+                    .fixedSize(horizontal: true, vertical: false)
                 } else {
                     HStack(spacing: 8) {
                         // 新建文件夹只留小图标圆钮，排在
@@ -858,6 +893,10 @@ struct EntryGridView: View {
                         }
                         .buttonStyle(GlassCapsuleButtonStyle(
                             kind: .normal, compact: false))
+                        // 胶囊定死自然尺寸：曾被标题/部数
+                        // 挤成竖空胶囊、字消失，标题过长
+                        // 只截标题。
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(displayed.isEmpty || !canDelete)
                         if showsSortMenu {
                             Menu {
@@ -2569,8 +2608,11 @@ struct ActressGridView: View {
                     .padding(.bottom, 132)
                 }
                 .fullBleedScroll()
-                .animation(AppAnimation.standard,
-                           value: actressGroups.map { $0.value })
+                // 网格换内容不做动画：此前按演员名单
+                // 变化给整个 LazyVGrid 加动画，切换
+                // 女优/女演员时几百格一起动画重排，
+                // 就是卡顿延迟来源。内容直接换，气泡
+                // 动画在切换条内部，不受影响。
             }
         }
         .overlay(alignment: .top) {
@@ -2611,7 +2653,9 @@ struct ActressGridView: View {
         .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .animation(AppAnimation.standard, value: showSearch)
-        .animation(AppAnimation.standard, value: selectedCategory)
+        // selectedCategory 不加页面级动画：会把整个
+        // 演员网格换内容动画化造成切换卡顿；气泡
+        // 移动动画在切换条内部自带，保持原样。
         // 核对影片 overlay：展开时盖住本页；收起时只剩
         // 悬浮胶囊可点（核对页内部保证无全屏热区），
         // 本页滚动/点按/搜索/分类照常。id 按演员名，
@@ -2957,13 +3001,13 @@ private struct ActressCategorySearchBar: View {
                 // 单击立即切换（simultaneous 不等双击判定，
                 // 无卡顿延迟）；双击同格切到该类并开搜索。
                 // 双击时单击已先切好类，搜索正好搜这一类。
+                // 赋值不包 withAnimation：气泡/字色动画由
+                // 本条 .animation(value: selection) 驱动，
+                // 包了会把底下整个演员网格的换内容也卷进
+                // 弹簧动画，几百格重排就是切换卡顿延迟。
                 .simultaneousGesture(
                     TapGesture(count: 1).onEnded {
-                        withAnimation(.spring(
-                            response: 0.35,
-                            dampingFraction: 0.8)) {
-                            selection = category
-                        }
+                        selection = category
                     })
                 .onTapGesture(count: 2) {
                     selection = category
