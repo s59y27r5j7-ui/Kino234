@@ -77,7 +77,7 @@ struct ActressAvatarEditorView: View {
             }
         }
         .background(AppTheme.background.ignoresSafeArea())
-        .frostedTopGradient(height: 44)
+        .liquidGlassTopEdge()
         .task {
             if selectedCode == nil {
                 selectedCode = target.entries.first?.id
@@ -116,6 +116,10 @@ struct ActressAvatarEditorView: View {
                 Text("编辑头像")
                     .font(.system(size: 28, weight: .bold))
                     .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                    .liquidGlass(in: Capsule())
+                    .chromeTextShadow()
                 Text("\(target.name) · 选择封面")
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)

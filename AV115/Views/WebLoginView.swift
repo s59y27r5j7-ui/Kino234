@@ -36,10 +36,11 @@ struct WebLoginView: View {
                         .multilineTextAlignment(.leading)
                     Spacer()
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .liquidGlass(in: Capsule())
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-
-                Divider()
 
                 if isWebReady {
                     Pan115WebView(
@@ -96,7 +97,7 @@ struct WebLoginView: View {
             }
         }
         .immersiveStatusBar()
-        .frostedTopGradient(height: 44)
+        .liquidGlassTopEdge()
     }
 
     // MARK: - Cookie 提取与验证

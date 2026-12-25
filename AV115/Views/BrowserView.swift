@@ -71,7 +71,37 @@ struct BrowserView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .top) {
+            Group {
+            if !store.isLoggedIn {
+                glassEmptyState(
+                    systemImage: "cloud.slash",
+                    title: "未登录 115",
+                    message: "登录后才能浏览网盘、导入和播放。本地媒体库与封面不受影响，可先去媒体库看已导入的影片。",
+                    buttonTitle: "登录 115",
+                    buttonAction: { showLogin = true })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isLoading && items.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在加载目录…").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let loadError, items.isEmpty {
+                glassEmptyState(
+                    systemImage: "exclamationmark.triangle",
+                    title: "加载失败",
+                    message: loadError,
+                    buttonTitle: "重试",
+                    buttonAction: { Task { await load() } })
+                    .frame(maxHeight: .infinity)
+            } else {
+                listContent
+            }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(alignment: .top) {
             // 与其他标签统一自绘顶栏、恒隐藏系统导航栏：
             // 此前网盘栈显示 inline 导航栏、其余栈隐藏，
             // 切标签/push 时安全区高度变化内容下移闪一下。
@@ -112,42 +142,15 @@ struct BrowserView: View {
                 }
                 .accessibilityLabel("更多")
             }
-            Group {
-            if !store.isLoggedIn {
-                glassEmptyState(
-                    systemImage: "cloud.slash",
-                    title: "未登录 115",
-                    message: "登录后才能浏览网盘、导入和播放。本地媒体库与封面不受影响，可先去媒体库看已导入的影片。",
-                    buttonTitle: "登录 115",
-                    buttonAction: { showLogin = true })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if isLoading && items.isEmpty {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("正在加载目录…").foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let loadError, items.isEmpty {
-                glassEmptyState(
-                    systemImage: "exclamationmark.triangle",
-                    title: "加载失败",
-                    message: loadError,
-                    buttonTitle: "重试",
-                    buttonAction: { Task { await load() } })
-                    .frame(maxHeight: .infinity)
-            } else {
-                listContent
-            }
         }
+        .overlay(alignment: .bottom) {
+            if store.isLoggedIn { importBar }
         }
         .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .animation(AppAnimation.standard, value: isLoading)
         .animation(AppAnimation.standard,
                    value: items.map { $0.id })
-        .safeAreaInset(edge: .bottom) {
-            if store.isLoggedIn { importBar }
-        }
         .background(
             // iOS 16 兼容：navigationDestination(item:) 需 iOS 17，
             // 用隐藏 NavigationLink(isActive:) 代替。
@@ -247,6 +250,10 @@ struct BrowserView: View {
 
     private var listContent: some View {
         List {
+            Color.clear
+                .frame(height: 64)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             if listAbnormal {
                 abnormalSection
                     .listRowBackground(AppTheme.cardBackground)
@@ -262,7 +269,12 @@ struct BrowserView: View {
                     .listRowInsets(EdgeInsets(
                         top: 10, leading: 16, bottom: 10, trailing: 16))
             }
+            Color.clear
+                .frame(height: 220)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
+        .fullBleedScroll()
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         // 全设备全宽（含 iPad 横屏/分屏），背景满幅。
@@ -508,26 +520,10 @@ struct BrowserView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        // 导入栏全宽，背景整块铺满并向下延伸到屏幕底
-        // （盖住 Dock 周围与下方的空隙，文件行不再从
-        // 导入区/Dock 缝里透出来）；顶部 48pt 渐变淡出
-        // 代替硬分割线，列表滚到下面渐渐没入底色。
-        // Dock 本身样子不动，只是它底下垫的是实底。
-        .frame(maxWidth: AppTheme.pageMaxWidth)
-        .frame(maxWidth: .infinity)
-        .background {
-            VStack(spacing: 0) {
-                LinearGradient(
-                    colors: [AppTheme.cardBackground.opacity(0),
-                             AppTheme.cardBackground],
-                    startPoint: .top, endPoint: .bottom)
-                    .frame(height: 48)
-                AppTheme.cardBackground
-            }
-            .padding(.top, -48)
-            .padding(.bottom, -320)
-            .allowsHitTesting(false)
-        }
+        .liquidGlass(in: RoundedRectangle(
+            cornerRadius: 28, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     // MARK: 加载

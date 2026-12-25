@@ -231,7 +231,7 @@ struct MatchEditView: View {
             }
         }
         .immersiveStatusBar()
-        .frostedTopGradient(height: 44)
+        .liquidGlassTopEdge()
     }
 
     /// 合并到已有影片：核对摘到未归类的文件可直接并到

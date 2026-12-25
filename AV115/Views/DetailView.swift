@@ -63,6 +63,19 @@ struct DetailView: View {
                     .frame(width: geometry.size.width)
                 }
             }
+            .fullBleedScroll()
+        }
+        .overlay(alignment: .top) {
+            HStack {
+                coverCircleButton(systemImage: "chevron.left") {
+                    dismiss()
+                }
+                .accessibilityLabel("返回")
+                Spacer()
+                moreMenu
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showMatchEdit) {
@@ -148,16 +161,6 @@ struct DetailView: View {
                         if hasAnyCover { showCoverPreview = true }
                     }
                     .accessibilityLabel(hasAnyCover ? "封面，点按放大预览" : "封面")
-                HStack {
-                    coverCircleButton(systemImage: "chevron.left") {
-                        dismiss()
-                    }
-                    .accessibilityLabel("返回")
-                    Spacer()
-                    moreMenu
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
                 // 无封面（未刮削新导入顶部一片黑）：黑区直接放
                 // 手动截帧入口，不用滑到底部「主封面」。
                 // 未识别的也可在未归类页批量截，这里保留手动。

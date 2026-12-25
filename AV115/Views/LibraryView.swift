@@ -34,7 +34,6 @@ struct LibraryView: View {
                     GeometryReader { geometry in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 30) {
-                                header
                                 progressBanner
                                 if !watching.isEmpty {
                                     continueWatchingSection(
@@ -46,11 +45,14 @@ struct LibraryView: View {
                                     screenWidth: geometry.size.width)
                                 genreSection(groups, screenWidth: geometry.size.width)
                             }
-                            .padding(.bottom, 28)
+                            .padding(.top, 128)
+                            .padding(.bottom, 120)
                         }
+                        .fullBleedScroll()
                     }
                 }
             }
+            .overlay(alignment: .top) { header }
             .background(AppTheme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .playerCover(item: $playbackRequest, store: store)
@@ -68,6 +70,10 @@ struct LibraryView: View {
             Text("媒体库")
                 .font(.system(size: 34, weight: .bold))
                 .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .liquidGlass(in: Capsule())
+                .chromeTextShadow()
             Spacer()
             NavigationLink {
                 // 搜索结果跟随首页排序（与识别影片行/内页
@@ -147,7 +153,7 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 24) {
-            header
+            Color.clear.frame(height: 72)
             progressBanner
             Spacer()
             EmptyStateView(
@@ -474,21 +480,22 @@ struct TagListView: View {
     let groups: [(value: String, entries: [LibraryEntry])]
 
     var body: some View {
-        VStack(spacing: 0) {
+        GeometryReader { geometry in
+            ScrollView {
+                TagCapsuleGrid(
+                    formatGroups: store.formatGroups,
+                    genreGroups: groups,
+                    screenWidth: geometry.size.width)
+                    .padding(.horizontal,
+                             AppTheme.pagePadding)
+                    .padding(.top, 132)
+                    .padding(.bottom, 120)
+            }
+            .fullBleedScroll()
+        }
+        .overlay(alignment: .top) {
             PageTopBar(title: "类型分类",
                        subtitle: "\(groups.count) 个类型")
-            GeometryReader { geometry in
-                ScrollView {
-                    TagCapsuleGrid(
-                        formatGroups: store.formatGroups,
-                        genreGroups: groups,
-                        screenWidth: geometry.size.width)
-                        .padding(.horizontal,
-                                 AppTheme.pagePadding)
-                        .padding(.top, 8)
-                        .padding(.bottom, 28)
-                }
-            }
         }
         // 底板用纯白/纯黑（systemBackground），不用分组灰：
         // 浅色类型胶囊是 systemGray6 浅灰，压在分组灰底上
@@ -728,7 +735,75 @@ struct EntryGridView: View {
 
     var body: some View {
         let displayed = displayedEntries
-        return VStack(spacing: 0) {
+        return ZStack(alignment: .top) {
+            ScrollView {
+            if case .inFolder(let folderID) = moveMode {
+                subfoldersSection(parentID: folderID)
+            }
+            if displayed.isEmpty {
+                EmptyStateView(systemImage: "film.stack", title: "暂无影片")
+            } else {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(displayed) { entry in
+                        if isSelecting {
+                            Button {
+                                toggleSelection(entry.id)
+                            } label: {
+                                selectableCell(entry)
+                            }
+                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                        } else {
+                            NavigationLink {
+                                DetailView(entry: entry)
+                            } label: {
+                                PosterCell(
+                                    entry: entry,
+                                    progress: store.progress(
+                                        for: entry.id),
+                                    coverRevision: store.coverRevision)
+                                    .equatable()
+                            }
+                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                            .contextMenu {
+                                if let file = entry.preferredPlayableFile {
+                                    Button {
+                                        playbackRequest = PlaybackRequest(
+                                            code: entry.id, file: file)
+                                    } label: {
+                                        Label("播放",
+                                              systemImage: "play.fill")
+                                    }
+                                }
+                                Button(role: .destructive) {
+                                    singleDeleteCode = entry.id
+                                } label: {
+                                    Label("删除此影片",
+                                          systemImage: "trash")
+                                }
+                                .disabled(!canDelete)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.top, 16)
+                .padding(.bottom, 28)
+            }
+            }
+            .fullBleedScroll()
+            .safeAreaInset(edge: .top) {
+                Color.clear.frame(height: { () -> CGFloat in
+                    if case .inFolder = moveMode { return 150 }
+                    return 76
+                }())
+            }
+            .safeAreaInset(edge: .bottom) {
+                Color.clear.frame(
+                    height: isSelecting ? 196 : 96)
+            }
+        }
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) {
             PageTopBar(
                 title: isSelecting
                     ? "已选 \(selectedCodes.count) 部" : title,
@@ -799,59 +874,11 @@ struct EntryGridView: View {
                     .padding(.horizontal, AppTheme.pagePadding)
                     .padding(.top, 12)
             }
-            ScrollView {
-            if case .inFolder(let folderID) = moveMode {
-                subfoldersSection(parentID: folderID)
             }
-            if displayed.isEmpty {
-                EmptyStateView(systemImage: "film.stack", title: "暂无影片")
-            } else {
-                LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(displayed) { entry in
-                        if isSelecting {
-                            Button {
-                                toggleSelection(entry.id)
-                            } label: {
-                                selectableCell(entry)
-                            }
-                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
-                        } else {
-                            NavigationLink {
-                                DetailView(entry: entry)
-                            } label: {
-                                PosterCell(
-                                    entry: entry,
-                                    progress: store.progress(
-                                        for: entry.id),
-                                    coverRevision: store.coverRevision)
-                                    .equatable()
-                            }
-                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
-                            .contextMenu {
-                                if let file = entry.preferredPlayableFile {
-                                    Button {
-                                        playbackRequest = PlaybackRequest(
-                                            code: entry.id, file: file)
-                                    } label: {
-                                        Label("播放",
-                                              systemImage: "play.fill")
-                                    }
-                                }
-                                Button(role: .destructive) {
-                                    singleDeleteCode = entry.id
-                                } label: {
-                                    Label("删除此影片",
-                                          systemImage: "trash")
-                                }
-                                .disabled(!canDelete)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, AppTheme.pagePadding)
-                .padding(.top, 16)
-                .padding(.bottom, 28)
-            }
+        }
+        .overlay(alignment: .bottom) {
+            if isSelecting {
+                selectionBar(displayed)
             }
         }
         .background(AppTheme.background.ignoresSafeArea())
@@ -863,11 +890,6 @@ struct EntryGridView: View {
                    value: displayed.map { $0.id })
         .animation(AppAnimation.standard,
                    value: currentSortOrder)
-        .safeAreaInset(edge: .bottom) {
-            if isSelecting {
-                selectionBar(displayed)
-            }
-        }
         .confirmationDialog(
             "删除所选 \(selectedCodes.count) 部影片？",
             isPresented: $showDeleteConfirm,
@@ -1085,7 +1107,7 @@ struct EntryGridView: View {
     /// 上行全选/已选数量/取消，下行三个等宽胶囊按钮
     /// 移动/演员归类/删除（图标+文字，无数量徽标，
     /// 不切边不换行）。所有网格页（含文件夹内）共用，
-    /// 由 safeAreaInset 承载，内容底部不被面板遮住；
+    /// 浮动 overlay 承载，网格从面板底下穿过；
     /// iPad 宽屏面板限 760 居中。跟随系统深浅色。
     private func selectionBar(_ displayed: [LibraryEntry]) -> some View {
         let allSelected = !displayed.isEmpty
@@ -1300,10 +1322,6 @@ struct BatchFrameCoverBar: View {
             .buttonStyle(GlassCapsuleButtonStyle(
                 kind: .primary, compact: false))
             .disabled(store.isBatchFrameCoverRunning)
-            Text("点击即截当前范围全部影片，已有封面也会"
-                 + "重新截并覆盖，失败保留旧封面。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
             if let text = store.batchFrameCoverProgressText {
                 HStack(spacing: 8) {
                     if store.isBatchFrameCoverRunning {
@@ -1350,7 +1368,6 @@ struct UncategorizedView: View {
         return NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    header
                     BatchFrameCoverBar()
                         .padding(.horizontal, AppTheme.pagePadding)
                     if folders.isEmpty && ungrouped.isEmpty {
@@ -1368,8 +1385,11 @@ struct UncategorizedView: View {
                         ungroupedSection(ungrouped)
                     }
                 }
-                .padding(.bottom, 28)
+                .padding(.top, 128)
+                .padding(.bottom, 120)
             }
+            .fullBleedScroll()
+            .overlay(alignment: .top) { header }
             .background(AppTheme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
         }
@@ -1448,12 +1468,18 @@ struct UncategorizedView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text("未归类")
-                .font(.system(size: 34, weight: .bold))
-                .foregroundStyle(.primary)
-            Text("\(store.uncategorizedCount)")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("未归类")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(.primary)
+                Text("\(store.uncategorizedCount)")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .liquidGlass(in: Capsule())
+            .chromeTextShadow()
             Spacer()
             Button {
                 newFolderName = ""
@@ -1636,7 +1662,38 @@ struct SearchView: View {
 
     private var content: some View {
         let results = filtered
-        return VStack(spacing: 0) {
+        return ZStack(alignment: .top) {
+            ScrollView {
+                if results.isEmpty {
+                    EmptyStateView(
+                        systemImage: "magnifyingglass",
+                        title: "没有符合条件的影片",
+                        message: "试试番号、标题或女优名字的一部分。")
+                        .padding(.top, 170)
+                } else {
+                    LazyVGrid(columns: columns, spacing: 18) {
+                        ForEach(results) { entry in
+                            NavigationLink {
+                                DetailView(entry: entry)
+                            } label: {
+                                PosterCell(
+                                    entry: entry,
+                                    progress: store.progress(for: entry.id),
+                                coverRevision: store.coverRevision)
+                                    .equatable()
+                            }
+                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
+                        }
+                    }
+                    .padding(AppTheme.pagePadding)
+                    .padding(.top, 150)
+                    .padding(.bottom, 120)
+                }
+            }
+            .fullBleedScroll()
+            .animation(AppAnimation.standard,
+                       value: results.map { $0.id })
+            VStack(spacing: 0) {
             PageTopBar(title: "搜索",
                        subtitle: "\(results.count) 部")
             HStack(spacing: 8) {
@@ -1657,40 +1714,12 @@ struct SearchView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(AppTheme.fillBackground,
-                        in: RoundedRectangle(cornerRadius: 12,
-                                             style: .continuous))
+            .liquidGlass(in: Capsule())
             .padding(.horizontal, AppTheme.pagePadding)
             .padding(.bottom, 6)
             .frame(maxWidth: AppTheme.pageMaxWidth)
             .frame(maxWidth: .infinity)
-            ScrollView {
-                if results.isEmpty {
-                    EmptyStateView(
-                        systemImage: "magnifyingglass",
-                        title: "没有符合条件的影片",
-                        message: "试试番号、标题或女优名字的一部分。")
-                } else {
-                    LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(results) { entry in
-                            NavigationLink {
-                                DetailView(entry: entry)
-                            } label: {
-                                PosterCell(
-                                    entry: entry,
-                                    progress: store.progress(for: entry.id),
-                                coverRevision: store.coverRevision)
-                                    .equatable()
-                            }
-                            .buttonStyle(PressScaleButtonStyle(scale: 0.97))
-                        }
-                    }
-                    .padding(AppTheme.pagePadding)
-                    .padding(.bottom, 12)
-                }
             }
-            .animation(AppAnimation.standard,
-                       value: results.map { $0.id })
         }
         .background(AppTheme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -1729,10 +1758,7 @@ struct FailedListView: View {
 
     private var content: some View {
         let failed = store.failedEntries
-        return VStack(spacing: 0) {
-            PageTopBar(
-                title: "失败与未识别",
-                subtitle: "\(failed.count + store.unrecognizedFiles.count) 项待处理")
+        return ZStack(alignment: .top) {
             ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if failed.isEmpty
@@ -1755,9 +1781,13 @@ struct FailedListView: View {
                 }
             }
             .padding(.horizontal, AppTheme.pagePadding)
-            .padding(.top, 14)
-            .padding(.bottom, 32)
-        }
+            .padding(.top, 132)
+            .padding(.bottom, 120)
+            }
+            .fullBleedScroll()
+            PageTopBar(
+                title: "失败与未识别",
+                subtitle: "\(failed.count + store.unrecognizedFiles.count) 项待处理")
         }
         .background(AppTheme.groupedBackground.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -2100,6 +2130,19 @@ struct ActressGridView: View {
         }
     }
 
+    /// 浮动顶栏（标题+分段+可选横幅/搜索）占高，
+    /// 网格首行据此留白，滚动时从液态玻璃下穿过。
+    private var actressTopInset: CGFloat {
+        var inset: CGFloat = 176
+        if store.pendingClassification != nil { inset += 64 }
+        if store.isRefreshingActressInfo { inset += 34 }
+        if store.isScraping, !store.progressText.isEmpty {
+            inset += 48
+        }
+        if showSearch { inset += 70 }
+        return inset
+    }
+
     /// 女优 | 女演员分段：预览图位置在标题下方，
     /// 手机全宽、iPad 限宽居左，不拉满大屏。
     private var categoryPicker: some View {
@@ -2108,14 +2151,72 @@ struct ActressGridView: View {
                 (value: $0, title: $0.title)
             },
             selection: $selectedCategory)
-        .frame(maxWidth: 420)
+        .frame(maxWidth: 720)
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 12)
     }
 
     var body: some View {
         let actressGroups = groups
-        return VStack(alignment: .leading, spacing: 0) {
+        return ZStack(alignment: .top) {
+            if actressGroups.isEmpty {
+                VStack {
+                Spacer()
+                EmptyStateView(
+                    systemImage: "person.crop.rectangle",
+                    title: searchText.isEmpty
+                        ? "暂无\(selectedCategory.title)"
+                        : "没有符合条件的\(selectedCategory.title)",
+                    message: selectedCategory == .actress
+                        ? "刮削成功后会自动按主演聚合到这里，长按卡片可编辑头像或改分类。"
+                        : "在女优页长按卡片选「改为女演员」，或编辑头像保存后选女演员，她会出现在这里。")
+                Spacer()
+                }
+                .padding(.top, actressTopInset)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 22) {
+                        ForEach(actressGroups, id: \.value) { group in
+                            if store.pendingClassification != nil {
+                                // 归类模式：点演员是选归类目标，
+                                // 不进该女优影片页。
+                                Button {
+                                    classifyTarget = group.value
+                                } label: {
+                                    actressCell(group)
+                                }
+                                .buttonStyle(
+                                    PressScaleButtonStyle(scale: 0.97))
+                                .contextMenu {
+                                    actressMenu(group)
+                                }
+                            } else {
+                                NavigationLink {
+                                    CategoryEntriesView(
+                                        dimension: .actress,
+                                        value: group.value)
+                                } label: {
+                                    actressCell(group)
+                                }
+                                .buttonStyle(
+                                    PressScaleButtonStyle(scale: 0.97))
+                                .contextMenu {
+                                    actressMenu(group)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, AppTheme.pagePadding)
+                    .padding(.top, actressTopInset)
+                    .padding(.bottom, 120)
+                }
+                .fullBleedScroll()
+                .animation(AppAnimation.standard,
+                           value: actressGroups.map { $0.value })
+            }
+        }
+        .overlay(alignment: .top) {
+            VStack(alignment: .leading, spacing: 0) {
             header
             categoryPicker
             if let pending = store.pendingClassification {
@@ -2152,56 +2253,6 @@ struct ActressGridView: View {
                 searchField
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            if actressGroups.isEmpty {
-                Spacer()
-                EmptyStateView(
-                    systemImage: "person.crop.rectangle",
-                    title: searchText.isEmpty
-                        ? "暂无\(selectedCategory.title)"
-                        : "没有符合条件的\(selectedCategory.title)",
-                    message: selectedCategory == .actress
-                        ? "刮削成功后会自动按主演聚合到这里，长按卡片可编辑头像或改分类。"
-                        : "在女优页长按卡片选「改为女演员」，或编辑头像保存后选女演员，她会出现在这里。")
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 22) {
-                        ForEach(actressGroups, id: \.value) { group in
-                            if store.pendingClassification != nil {
-                                // 归类模式：点演员是选归类目标，
-                                // 不进该女优影片页。
-                                Button {
-                                    classifyTarget = group.value
-                                } label: {
-                                    actressCell(group)
-                                }
-                                .buttonStyle(
-                                    PressScaleButtonStyle(scale: 0.97))
-                                .contextMenu {
-                                    actressMenu(group)
-                                }
-                            } else {
-                                NavigationLink {
-                                    CategoryEntriesView(
-                                        dimension: .actress,
-                                        value: group.value)
-                                } label: {
-                                    actressCell(group)
-                                }
-                                .buttonStyle(
-                                    PressScaleButtonStyle(scale: 0.97))
-                                .contextMenu {
-                                    actressMenu(group)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, AppTheme.pagePadding)
-                    .padding(.top, 18)
-                    .padding(.bottom, 28)
-                }
-                .animation(AppAnimation.standard,
-                           value: actressGroups.map { $0.value })
             }
         }
         .background(AppTheme.background.ignoresSafeArea())
@@ -2450,6 +2501,10 @@ struct ActressGridView: View {
             Text("演员")
                 .font(.system(size: 34, weight: .bold))
                 .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .liquidGlass(in: Capsule())
+                .chromeTextShadow()
             Spacer()
             GlassCircleButton(systemImage: showSearch
                               ? "xmark" : "magnifyingglass",
@@ -2482,9 +2537,7 @@ struct ActressGridView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(AppTheme.fillBackground,
-                    in: RoundedRectangle(cornerRadius: 12,
-                                         style: .continuous))
+        .liquidGlass(in: Capsule())
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 14)
         .frame(maxWidth: AppTheme.pageMaxWidth)

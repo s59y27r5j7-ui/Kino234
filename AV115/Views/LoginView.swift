@@ -87,6 +87,10 @@ struct LoginView: View {
                 VStack(spacing: 18) {
                     Text("登录 115 网盘")
                         .font(.title2.bold())
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7)
+                        .liquidGlass(in: Capsule())
+                        .chromeTextShadow()
 
                     if resetNoticePending {
                         resetNoticeBanner
@@ -157,7 +161,7 @@ struct LoginView: View {
             }
         }
         .immersiveStatusBar()
-        .frostedTopGradient(height: 44)
+        .liquidGlassTopEdge()
     }
 
     // MARK: - 通用小组件

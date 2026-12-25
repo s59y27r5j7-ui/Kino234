@@ -246,6 +246,10 @@ struct ActressCheckView: View {
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .liquidGlass(in: Capsule())
+                    .chromeTextShadow()
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, AppTheme.pagePadding)
@@ -389,7 +393,7 @@ struct ActressCheckView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .groupedCard()
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - 下边：115 网盘
@@ -464,7 +468,7 @@ struct ActressCheckView: View {
             bottomContent
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .groupedCard()
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     /// 排序菜单胶囊（上下共用）：只显示当前排序名 +
@@ -643,7 +647,7 @@ struct ActressCheckView: View {
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .groupedCard()
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 
     // MARK: - 选择模型

@@ -44,10 +44,6 @@ struct ContentView: View {
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
             }
-            // 顶部状态栏硬黑/硬白条统一毛玻璃渐变：
-            // 根层套一次，覆盖全部主页面与 push 内页，
-            // 弹窗露出的顶部条也由这层垫住过渡。
-            .frostedTopGradient()
         // 状态栏正常显示（时间/信号/WiFi/电池），
         // Home 指示条自动；仅播放页沉浸隐藏。
         .statusBarHidden(false)
@@ -1114,7 +1110,6 @@ struct SettingsView: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                settingsHeader
                 accountCard
                 libraryCard
                 backupCard
@@ -1127,12 +1122,18 @@ struct SettingsView: View {
                 aboutCard
             }
             .padding(.horizontal, AppTheme.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 36)
+            .padding(.top, 128)
+            .padding(.bottom, 120)
             // 全设备全宽适配（iPhone/iPad 横竖屏无黑边）；
             // 背景满幅，第一张卡在状态栏之下。
             .frame(maxWidth: AppTheme.pageMaxWidth)
             .frame(maxWidth: .infinity)
+        }
+        .fullBleedScroll()
+        .overlay(alignment: .top) {
+            settingsHeader
+                .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.top, 8)
         }
         .background(AppTheme.groupedBackground.ignoresSafeArea())
         // 与其他标签统一隐藏系统导航栏、自绘大标题：
@@ -1215,10 +1216,17 @@ struct SettingsView: View {
             Text("设置")
                 .font(.system(size: 34, weight: .bold))
                 .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .liquidGlass(in: Capsule())
+                .chromeTextShadow()
             Spacer()
             Text(Self.versionText)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .liquidGlass(in: Capsule())
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)
@@ -1563,7 +1571,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.4.8" }
+    static var versionText: String { "v2.4.9" }
 }
 
 // MARK: - 设置行组件
@@ -1766,6 +1774,7 @@ struct LeadActressChoiceView: View {
             .navigationTitle("选主演员")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .liquidGlassTopEdge()
     }
 }
 

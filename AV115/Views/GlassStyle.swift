@@ -112,6 +112,10 @@ struct PageTopBar<Trailing: View>: View {
                         .lineLimit(1)
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .liquidGlass(in: Capsule())
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
             Spacer(minLength: 8)
             trailing()
         }
@@ -135,29 +139,77 @@ extension PageTopBar where Trailing == EmptyView {
 // MARK: - Liquid Glass 材质
 
 extension View {
-    /// Apple Liquid Glass：iOS 26/27 用系统 glassEffect；
-    /// iOS 16–25 用 ultraThinMaterial + 高光描边兜底。
-    /// 不用 .interactive()：每个按钮都做触摸形变玻璃会持续
-    /// 采样背景并重算，按键多时全局发涩；普通玻璃观感一致，
-    /// 按压反馈由 PressScaleButtonStyle 提供。
+    /// 液态玻璃（照系统 Dock）：透明，底下照片/列表
+    /// 清晰透出来，不是毛玻璃糊层、不是深灰实心。
+    /// iOS 26 用系统 glassEffect(.regular.interactive())；
+    /// iOS 16–25 回退极低不透明度染色 + 高光渐变 +
+    /// 亮描边 + 轻阴影，不用 material 模糊。
     @ViewBuilder
     func liquidGlass<S: Shape>(in shape: S) -> some View {
         if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
+            self.glassEffect(.regular.interactive(), in: shape)
         } else {
             self
-                .background(.ultraThinMaterial, in: shape)
+                .background {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.14),
+                                     Color.white.opacity(0.04),
+                                     Color.black.opacity(0.05)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                }
                 .overlay {
                     shape.stroke(
                         LinearGradient(
-                            colors: [Color.primary.opacity(0.28),
-                                     Color.primary.opacity(0.07),
-                                     Color.primary.opacity(0.16)],
+                            colors: [Color.white.opacity(0.65),
+                                     Color.white.opacity(0.14),
+                                     Color.white.opacity(0.38)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing),
-                        lineWidth: 0.8)
+                        lineWidth: 0.9)
                 }
-                .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
+                .shadow(color: .black.opacity(0.20), radius: 12, y: 4)
+        }
+    }
+
+    /// 浮动顶/底栏文字可读性：压在封面照片上加轻阴影。
+    func chromeTextShadow() -> some View {
+        shadow(color: .black.opacity(0.28), radius: 5, y: 1)
+    }
+
+    /// 滚动内容全屏穿透：顶到底铺满屏幕，滚动时从
+    /// 浮动液态玻璃顶/底栏与系统 Dock 底下穿过去
+    /// 透出来；首尾留白由各页内容 padding 负责，
+    /// 不用 safeAreaInset 实底栏截断内容。
+    func fullBleedScroll() -> some View {
+        ignoresSafeArea(.container, edges: [.top, .bottom])
+    }
+
+    /// 弹窗最上边液态玻璃过渡：呈现背景透明（露出
+    /// 底下页面而非纯黑条）、导航栏无实底，顶部一条
+    /// 透明液态玻璃高光边与下面页面连贯。只动最上边，
+    /// 弹窗下面内容原样。
+    @ViewBuilder
+    func liquidGlassTopEdge() -> some View {
+        let base = self
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) {
+                Capsule()
+                    .fill(LinearGradient(
+                        colors: [Color.white.opacity(0.35),
+                                 Color.white.opacity(0.05)],
+                        startPoint: .top, endPoint: .bottom))
+                    .frame(height: 5)
+                    .padding(.horizontal, 90)
+                    .padding(.top, 7)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        if #available(iOS 16.4, *) {
+            base.presentationBackground(Color.clear)
+        } else {
+            base
         }
     }
 
@@ -173,9 +225,8 @@ extension View {
         } else {
             self
                 .background {
-                    shape.fill(.ultraThinMaterial)
-                        .overlay { shape.fill(Color.white.opacity(0.10)) }
-                        .environment(\.colorScheme, .dark)
+                    shape.fill(Color.black.opacity(0.18))
+                        .overlay { shape.fill(Color.white.opacity(0.08)) }
                 }
                 .overlay {
                     shape.stroke(
@@ -191,47 +242,13 @@ extension View {
         }
     }
 
-    /// 弹窗/面板统一液态玻璃底（sheet 呈现背景用材质）。
+    /// 弹窗呈现背景透明：顶部露出底下页面，不留纯黑/纯白条。
     @ViewBuilder
     func liquidGlassSheet() -> some View {
         if #available(iOS 16.4, *) {
-            self.presentationBackground(.ultraThinMaterial)
+            self.presentationBackground(Color.clear)
         } else {
             self
-        }
-    }
-
-    /// 顶部硬底统一毛玻璃渐变：状态栏那一整条不再纯黑/
-    /// 纯白硬切。材质模糊层用渐变遮罩从顶部实到向下
-    /// 透明，再叠一层页面底色渐变，与下面页面连成一片；
-    /// 只盖最上边约 96pt 且不挡触摸，时间/电量仍清晰，
-    /// 下面列表/卡片/按钮一律不动。根视图套一次即覆盖
-    /// 全部主页面与 push 内页；弹窗露出的顶部条同样被
-    /// 根层这条毛玻璃垫住，弹窗自身再套一次做过渡。
-    func frostedTopGradient(height: CGFloat = 96) -> some View {
-        overlay(alignment: .top) {
-            ZStack {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                LinearGradient(
-                    colors: [AppTheme.background.opacity(0.62),
-                             AppTheme.background.opacity(0.28),
-                             AppTheme.background.opacity(0)],
-                    startPoint: .top, endPoint: .bottom)
-            }
-            .frame(height: height)
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: height > 60 ? 0.45 : 0.18),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            }
-            .ignoresSafeArea(.container, edges: .top)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
     }
 
@@ -435,8 +452,8 @@ extension View {
     }
 }
 
-/// 分段控件一比一照底部 Dock：毛玻璃渐变轨道（材质
-/// 模糊 + 渐变染色，不再纯黑底板），选中气泡收在轨道
+/// 分段控件一比一照底部 Dock：透明液态玻璃轨道，
+/// 底下内容清晰透出，选中气泡深色半透明收在轨道
 /// 内四边内缩 4；气泡用 matchedGeometryEffect 只横向
 /// 滑动，高度与上下中心全程锁死（每段固定 48 高、
 /// 气泡固定 40 高居中），绝不上下窜。滑动 spring
@@ -455,28 +472,12 @@ struct GlassSegmentedControl<T: Hashable>: View {
         self._selection = selection
     }
 
-    /// Dock 选中气泡填充：浅色蓝灰亮玻璃，深色亮一档
-    /// 炭灰玻璃，半透明收在轨道内。
+    /// Dock 选中气泡：深色半透明椭圆（浅色为浅灰
+    /// 半透明），收在透明轨道内，底下内容透出来。
     private var bubbleFill: Color {
         colorScheme == .dark
-            ? Color.white.opacity(0.20)
-            : Color(red: 0.88, green: 0.92, blue: 0.97)
-                .opacity(0.92)
-    }
-
-    /// 轨道毛玻璃渐变染色：上亮下透，深浅色都不是实心
-    /// 纯黑/纯白，底下内容透出模糊，和 Dock 同质感。
-    private var trackGradient: LinearGradient {
-        LinearGradient(
-            colors: colorScheme == .dark
-                ? [Color.white.opacity(0.16),
-                   Color.white.opacity(0.07),
-                   Color.white.opacity(0.10)]
-                : [Color.white.opacity(0.72),
-                   Color.white.opacity(0.42),
-                   Color(red: 0.90, green: 0.94, blue: 0.99)
-                       .opacity(0.55)],
-            startPoint: .top, endPoint: .bottom)
+            ? Color.black.opacity(0.42)
+            : Color.white.opacity(0.55)
     }
 
     var body: some View {
@@ -538,29 +539,9 @@ struct GlassSegmentedControl<T: Hashable>: View {
             }
         }
         .frame(height: 48)
-        .background {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay { Capsule().fill(trackGradient) }
-                .overlay {
-                    Capsule().stroke(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(
-                                    colorScheme == .dark
-                                        ? 0.30 : 0.75),
-                                Color.primary.opacity(0.06),
-                                Color.white.opacity(
-                                    colorScheme == .dark
-                                        ? 0.10 : 0.35)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing),
-                        lineWidth: 0.8)
-                }
-                .shadow(color: .black.opacity(
-                            colorScheme == .dark ? 0.28 : 0.10),
-                        radius: 8, y: 3)
-        }
+        // 轨道透明液态玻璃照 Dock：无实心底、无毛玻璃，
+        // 底下照片/列表清晰透出来，靠亮边高光成形。
+        .liquidGlass(in: Capsule())
         .animation(.spring(response: 0.35,
                            dampingFraction: 0.8),
                    value: selection)
@@ -781,7 +762,7 @@ struct GlassCheckbox: View {
                             radius: 5, y: 2)
             } else {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(Color.white.opacity(0.08))
                     .overlay {
                         RoundedRectangle(cornerRadius: 8,
                                          style: .continuous)
@@ -941,7 +922,7 @@ struct RatingBadge: View {
     }
 }
 
-/// 类型/信息胶囊（玻璃观感但走廉价路线：材质底 +
+/// 类型/信息胶囊（透明液态玻璃 +
 /// 高光描边 + 微影，不用 glassEffect，网格里成批
 /// 出现也不拖滚动；深浅色自适应）。
 struct MetaCapsule: View {
@@ -969,18 +950,7 @@ struct MetaCapsule: View {
         .frame(maxWidth: compact ? .infinity : nil)
         .padding(.horizontal, compact ? 8 : 14)
         .padding(.vertical, compact ? 7 : 9)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay {
-            Capsule().stroke(
-                LinearGradient(
-                    colors: [Color.primary.opacity(0.28),
-                             Color.primary.opacity(0.07),
-                             Color.primary.opacity(0.16)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing),
-                lineWidth: 0.8)
-        }
-        .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
+        .liquidGlass(in: Capsule())
         .contentShape(Capsule())
     }
 }
