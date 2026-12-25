@@ -102,52 +102,15 @@ struct BrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .overlay(alignment: .top) {
-            // 与其他标签统一自绘顶栏、恒隐藏系统导航栏：
-            // 此前网盘栈显示 inline 导航栏、其余栈隐藏，
-            // 切标签/push 时安全区高度变化内容下移闪一下。
-            PageTopBar(title: title,
-                       subtitle: browserSubtitle,
-                       showBack: cid != "0") {
-                Menu {
-                    if !selectableItems.isEmpty {
-                        Button {
-                            toggleSelectAll()
-                        } label: {
-                            Label(allSelectableSelected
-                                  ? "取消全选本页" : "全选本页",
-                                  systemImage: allSelectableSelected
-                                  ? "square" : "checkmark.square")
-                        }
-                    }
-                    if selectionCount > 0 {
-                        Button("清除勾选（\(selectionCount)）",
-                               role: .destructive) {
-                            store.importSelection = [:]
-                        }
-                    }
-                    Button {
-                        copyDebugInfo()
-                    } label: {
-                        Label(debugCopied ? "已复制调试信息" : "复制调试信息",
-                              systemImage: debugCopied
-                              ? "checkmark" : "doc.on.doc")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .liquidGlass(in: Circle())
-                        .contentShape(Circle())
-                }
-                .accessibilityLabel("更多")
-            }
-            // 只加磨砂底板：根页标题行底下垫相册式
-            // 磨砂渐变（高128，淡出到列表留白126处）；
-            // 子目录内页不加，标题小字同行不变。
-            .background(alignment: .top) {
-                if cid == "0" {
-                    AlbumTitleBackdrop(topOffset: -54)
+            // 根页无标题无顶栏按键，圆角列表上移；
+            // 三个点菜单已移到导入栏里。子目录内页
+            // 保留返回 + 当前文件夹名便导航，三个点
+            // 只在导入栏出现、不在顶栏重复。
+            if cid != "0" {
+                PageTopBar(title: title,
+                           subtitle: browserSubtitle,
+                           showBack: true) {
+                    EmptyView()
                 }
             }
         }
@@ -261,8 +224,9 @@ struct BrowserView: View {
         // 的分组底是满宽直角矩形，下边两个角方角。
         // 改 ScrollView + 圆角容器（半径 32，与导入栏
         // 28/Dock 协调），左右边距 12 与导入栏对齐，
-        // 行与分割线在圆角内裁齐。顶部留白 126：
-        // 状态栏~54 + 顶栏 60 + 空隙，第一行不被压；
+        // 行与分割线在圆角内裁齐。顶部留白：根页无
+        // 顶栏 72（状态栏~54 + 空隙，列表上移）；
+        // 子目录 126（状态栏 + 返回顶栏 + 空隙）；
         // 底部 286 让出导入栏+Dock，滚到底最后一行
         // 完整露出。往上滚时列表仍从液态玻璃顶栏/
         // 导入栏/Dock 底下透过。
@@ -302,7 +266,7 @@ struct BrowserView: View {
                             lineWidth: 0.5)
             }
             .padding(.horizontal, 12)
-            .padding(.top, 126)
+            .padding(.top, cid == "0" ? 72 : 126)
             .padding(.bottom, 286)
         }
         .fullBleedScroll()
@@ -437,6 +401,44 @@ struct BrowserView: View {
         store.importSelection = selection
     }
 
+    /// 三个点菜单（全选/清除勾选/复制调试信息）：
+    /// 位置在导入栏一行最左，功能与原右上角一致。
+    private var moreMenu: some View {
+        Menu {
+            if !selectableItems.isEmpty {
+                Button {
+                    toggleSelectAll()
+                } label: {
+                    Label(allSelectableSelected
+                          ? "取消全选本页" : "全选本页",
+                          systemImage: allSelectableSelected
+                          ? "square" : "checkmark.square")
+                }
+            }
+            if selectionCount > 0 {
+                Button("清除勾选（\(selectionCount)）",
+                       role: .destructive) {
+                    store.importSelection = [:]
+                }
+            }
+            Button {
+                copyDebugInfo()
+            } label: {
+                Label(debugCopied ? "已复制调试信息" : "复制调试信息",
+                      systemImage: debugCopied
+                      ? "checkmark" : "doc.on.doc")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 52, height: 52)
+                .liquidGlass(in: Circle())
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("更多")
+    }
+
     // MARK: 底部导入栏
 
     private var importBar: some View {
@@ -491,6 +493,9 @@ struct BrowserView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 10)
             HStack(spacing: 12) {
+                // 三个点菜单从右上角移到导入栏最左，
+                // 与导入至胶囊/导入按钮同行等高（52）。
+                moreMenu
                 // 目的地二选一菜单；框形与右侧导入按钮
                 // 统一胶囊、同高（52），只改框形。
                 Menu {
@@ -520,6 +525,7 @@ struct BrowserView: View {
                                           weight: .semibold))
                             .foregroundStyle(Color.accentColor)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         Spacer()
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 12,

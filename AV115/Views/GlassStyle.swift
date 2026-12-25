@@ -135,60 +135,6 @@ extension PageTopBar where Trailing == EmptyView {
     }
 }
 
-/// 五个根页标题行磨砂底板（照系统相册顶部）：
-/// 一整片磨砂玻璃——半透明模糊，底下内容糊着
-/// 透出来，从状态栏延伸到标题行下方，向下渐变
-/// 淡出融进内容；无硬黑边、无硬切线，不是胶囊
-/// 圆圈、不是纯黑、不是全透明液态玻璃。标题
-/// 保持小字纯文字同行计数，右边液态玻璃按键
-/// 一起浮在磨砂底板上。只加底板，不改标题。
-/// 实现：thinMaterial 磨砂 + 页面底色低不透明度
-/// 染色（深浅色自适应，浅色为浅色磨砂）+ 线性
-/// 渐变遮罩（顶部实、中段渐淡、底部全透明）。
-/// 作为标题行 background 挂载，向上偏移盖住状态栏
-/// 区（多出部分出屏无碍）。不挡触摸。
-struct AlbumTitleBackdrop: View {
-    /// 从屏幕最顶算的总高（含状态栏区）。
-    var height: CGFloat = 128
-    /// 向上盖住状态栏区的偏移（标题行顶部位置
-    /// 各页略有不同，网盘 PageTopBar 用 -54）。
-    var topOffset: CGFloat = -62
-
-    var body: some View {
-        Rectangle()
-            .fill(.thinMaterial)
-            .overlay {
-                LinearGradient(
-                    colors: [
-                        AppTheme.background.opacity(0.22),
-                        AppTheme.background.opacity(0.08),
-                        AppTheme.background.opacity(0)
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            }
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black.opacity(0.92),
-                              location: 0.55),
-                        .init(color: .black.opacity(0.45),
-                              location: 0.82),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            }
-            .frame(height: height)
-            .frame(maxWidth: .infinity)
-            // 抵消标题行左右边距，底板满屏出血；
-            // 多出部分出屏无碍（iPad 边距 24）。
-            .padding(.horizontal, -24)
-            .offset(y: topOffset)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
 // MARK: - Liquid Glass 材质
 
 extension View {
@@ -515,6 +461,14 @@ extension View {
 struct GlassSegmentedControl<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
+    /// Dock 样式点选模式（女优/女演员）：轨道加高到
+    /// Dock 比例（64）、每格图标在上文字在下、选中
+    /// 气泡内嵌带亮边；只点选切换，无长按、无手指
+    /// 滑动、无透镜，点选后气泡移动动画保留。
+    /// 登录页不传此参数，保持原拖动透镜行为不变。
+    var tapOnlyDockStyle: Bool = false
+    /// tapOnlyDockStyle 时每格图标（与 options 同序）。
+    var icons: [String] = []
     @Environment(\.colorScheme) private var colorScheme
     /// 手指按下中（透镜展开）。
     @State private var isPressing = false
@@ -523,9 +477,13 @@ struct GlassSegmentedControl<T: Hashable>: View {
     @State private var dragCenterX: CGFloat?
 
     init(options: [(value: T, title: String)],
-         selection: Binding<T>) {
+         selection: Binding<T>,
+         tapOnlyDockStyle: Bool = false,
+         icons: [String] = []) {
         self.options = options
         self._selection = selection
+        self.tapOnlyDockStyle = tapOnlyDockStyle
+        self.icons = icons
     }
 
     private var selectedIndex: Int {
@@ -542,6 +500,96 @@ struct GlassSegmentedControl<T: Hashable>: View {
     }
 
     var body: some View {
+        if tapOnlyDockStyle {
+            dockTapOnlyBody
+        } else {
+            dragLensBody
+        }
+    }
+
+    /// Dock 栏复刻（点选版）：透明液态玻璃轨道高 64，
+    /// 选中气泡内嵌轨道（四边留 4）、圆角方块带亮边、
+    /// 图标文字蓝色；未选中透明底。每格是普通按钮，
+    /// 只响应点按，不挂拖动/长按手势。
+    private var dockTapOnlyBody: some View {
+        GeometryReader { geometry in
+            let count = max(options.count, 1)
+            let segmentWidth = geometry.size.width / CGFloat(count)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.clear)
+                    .frame(height: 64)
+                    .liquidGlass(in: Capsule())
+                RoundedRectangle(cornerRadius: 28,
+                                 style: .continuous)
+                    .fill(bubbleFill(expanded: false))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 28,
+                                         style: .continuous)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.85),
+                                        Color.white.opacity(0.18),
+                                        Color.white.opacity(0.45)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing),
+                                lineWidth: 1)
+                    }
+                    .shadow(
+                        color: .black.opacity(
+                            colorScheme == .dark ? 0.35 : 0.12),
+                        radius: 5, y: 2)
+                    .frame(width: max(segmentWidth - 8, 0),
+                           height: 56)
+                    .offset(x: segmentWidth
+                            * CGFloat(selectedIndex) + 4)
+                HStack(spacing: 0) {
+                    ForEach(options.indices, id: \.self) { index in
+                        let isSelected = index == selectedIndex
+                        Button {
+                            withAnimation(.spring(
+                                response: 0.35,
+                                dampingFraction: 0.8)) {
+                                selection = options[index].value
+                            }
+                        } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: icons.indices
+                                      .contains(index)
+                                      ? icons[index]
+                                      : "person.fill")
+                                    .font(.system(
+                                        size: 20, weight: .semibold))
+                                Text(options[index].title)
+                                    .font(.system(
+                                        size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            .foregroundStyle(
+                                isSelected
+                                    ? AppTheme.accent
+                                    : Color.primary.opacity(0.85))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 64)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(options[index].title)
+                        .accessibilityAddTraits(
+                            isSelected ? [.isSelected] : [])
+                    }
+                }
+            }
+            .animation(.spring(response: 0.35,
+                               dampingFraction: 0.8),
+                       value: selection)
+        }
+        .frame(height: 64)
+    }
+
+    private var dragLensBody: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let count = max(options.count, 1)

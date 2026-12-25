@@ -45,7 +45,7 @@ struct LibraryView: View {
                                     screenWidth: geometry.size.width)
                                 genreSection(groups, screenWidth: geometry.size.width)
                             }
-                            .padding(.top, 128)
+                            .padding(.top, 120)
                             .padding(.bottom, 120)
                         }
                         .fullBleedScroll()
@@ -67,12 +67,15 @@ struct LibraryView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            // 标题小字纯文字无圆圈，只在底下加
-            // 磨砂底板（见 header 末尾 background）。
-            Text("媒体库")
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundStyle(.primary)
-                .chromeTextShadow()
+            // 无标题无磨砂底板：左页面图标圆钮，
+            // 右搜索/排序/刷新三个等大等距圆钮，
+            // 左右边距与内容对齐。
+            Image(systemName: "play.rectangle.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+                .frame(width: 44, height: 44)
+                .liquidGlass(in: Circle())
+                .accessibilityHidden(true)
             Spacer()
             NavigationLink {
                 // 搜索结果跟随首页排序（与识别影片行/内页
@@ -119,7 +122,6 @@ struct LibraryView: View {
             .opacity(store.isScanning || store.isScraping ? 0.45 : 1)
             .accessibilityLabel("刷新刮削")
         }
-        .background(alignment: .top) { AlbumTitleBackdrop() }
         .padding(.horizontal, AppTheme.pagePadding)
         .padding(.top, 8)
     }
@@ -153,7 +155,7 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 24) {
-            Color.clear.frame(height: 72)
+            Color.clear.frame(height: 64)
             progressBanner
             Spacer()
             EmptyStateView(
@@ -1311,9 +1313,13 @@ struct EntryGridView: View {
 struct BatchFrameCoverBar: View {
     @EnvironmentObject private var store: LibraryStore
     var folderID: String? = nil
+    /// 设置页入口只借进度/取消/汇总行，按钮本体在
+    /// 设置行 + 二次提醒里，不重复出大蓝按钮。
+    var showsButton: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if showsButton {
             Button {
                 store.startBatchFrameCovers(folderID: folderID)
             } label: {
@@ -1327,6 +1333,7 @@ struct BatchFrameCoverBar: View {
             .buttonStyle(GlassCapsuleButtonStyle(
                 kind: .primary, compact: false))
             .disabled(store.isBatchFrameCoverRunning)
+            }
             if let text = store.batchFrameCoverProgressText {
                 HStack(spacing: 8) {
                     if store.isBatchFrameCoverRunning {
@@ -1373,8 +1380,20 @@ struct UncategorizedView: View {
         return NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    BatchFrameCoverBar()
-                        .padding(.horizontal, AppTheme.pagePadding)
+                    // 上边只留新建文件夹满宽一条；批量截
+                    // 高清帧已搬到设置（二次提醒后跑），
+                    // 文件夹内页的批量按钮留原地不变。
+                    Button {
+                        newFolderName = ""
+                        showCreateFolder = true
+                    } label: {
+                        Label("新建文件夹", systemImage: "plus")
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 28)
+                    }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .normal, compact: false))
+                    .padding(.horizontal, AppTheme.pagePadding)
                     if folders.isEmpty && ungrouped.isEmpty {
                         EmptyStateView(
                             systemImage: "tray",
@@ -1390,11 +1409,10 @@ struct UncategorizedView: View {
                         ungroupedSection(ungrouped)
                     }
                 }
-                .padding(.top, 128)
+                .padding(.top, 72)
                 .padding(.bottom, 120)
             }
             .fullBleedScroll()
-            .overlay(alignment: .top) { header }
             .background(AppTheme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
         }
@@ -1471,41 +1489,9 @@ struct UncategorizedView: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            // 标题小字纯文字，计数同行跟在后边；
-            // 只在底下加磨砂底板。
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("未归类")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text("· \(store.uncategorizedCount)")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-            }
-            .chromeTextShadow()
-            Spacer()
-            Button {
-                newFolderName = ""
-                showCreateFolder = true
-            } label: {
-                Label("新建文件夹", systemImage: "folder.badge.plus")
-            }
-            .buttonStyle(GlassCapsuleButtonStyle(
-                kind: .normal, compact: false))
-        }
-        .background(alignment: .top) { AlbumTitleBackdrop() }
-        .padding(.horizontal, AppTheme.pagePadding)
-        .padding(.top, 8)
-    }
-
     private func foldersSection(
         _ folders: [UncategorizedFolder]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("文件夹")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, AppTheme.pagePadding)
             // D 无卡纯列表：去掉大长玻璃卡，纯行 +
             // 行间细分割线，图标/名字/部数/箭头。
             VStack(spacing: 0) {
@@ -2138,14 +2124,11 @@ struct ActressGridView: View {
     /// 浮动顶栏（标题+分段+可选横幅/搜索）占高，
     /// 网格首行据此留白，滚动时从液态玻璃下穿过。
     private var actressTopInset: CGFloat {
-        // 浮层实际占高（从屏幕顶算）：状态栏~54 +
-        // 顶边距 8 + 标题行 44（小字标题与搜索钮
-        // 同高）+ 分段上边距 12 + 分段 48 = 166；
-        // 留白 182 给切换条下面留 16 空隙，第一排头像完整露在
-        // 切换条下面不被压（透镜展开下探 14 也不压）。
-        // 磨砂底板只盖标题行（高 128，淡出尾巴到
-        // 切换条上沿），不改留白。
-        var inset: CGFloat = 182
+        // 无标题：浮层占高（从屏幕顶算）状态栏~54 +
+        // 顶边距 8 + Dock 式切换条 64 = 126；留白
+        // 142 给切换条下面留 16 空隙，第一排头像
+        // 完整露在切换条下面不被压。
+        var inset: CGFloat = 142
         if store.pendingClassification != nil { inset += 68 }
         if store.isRefreshingActressInfo { inset += 42 }
         if store.isScraping, !store.progressText.isEmpty {
@@ -2155,17 +2138,36 @@ struct ActressGridView: View {
         return inset
     }
 
-    /// 女优 | 女演员分段：预览图位置在标题下方，
-    /// 手机全宽、iPad 限宽居左，不拉满大屏。
+    /// 女优 | 女演员照 Dock 栏：轨道高 64、图标在上
+    /// 文字在下、选中气泡内嵌带亮边，只点选切换
+    /// （无长按/滑动/透镜）；搜索圆钮在右与轨道
+    /// 同行居中对齐。iPad 轨道限宽 720，搜索靠右。
     private var categoryPicker: some View {
-        GlassSegmentedControl(
-            options: ActressProfileCategory.allCases.map {
-                (value: $0, title: $0.title)
-            },
-            selection: $selectedCategory)
-        .frame(maxWidth: 720)
+        HStack(alignment: .center, spacing: 12) {
+            GlassSegmentedControl(
+                options: ActressProfileCategory.allCases.map {
+                    (value: $0, title: $0.title)
+                },
+                selection: $selectedCategory,
+                tapOnlyDockStyle: true,
+                icons: ["person.fill", "person.2.fill"])
+            .frame(maxWidth: 720)
+            // 轨道优先占宽，Spacer 只吃 iPad 限宽外的余量，
+            // 手机上轨道填满到搜索钮左边不被 Spacer 挤半。
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            GlassCircleButton(systemImage: showSearch
+                              ? "xmark" : "magnifyingglass",
+                              isSelected: showSearch) {
+                withAnimation(AppAnimation.fade) {
+                    showSearch.toggle()
+                    if !showSearch { searchText = "" }
+                }
+            }
+            .accessibilityLabel(showSearch ? "关闭搜索" : "搜索演员")
+        }
         .padding(.horizontal, AppTheme.pagePadding)
-        .padding(.top, 12)
+        .padding(.top, 8)
     }
 
     var body: some View {
@@ -2229,7 +2231,6 @@ struct ActressGridView: View {
         }
         .overlay(alignment: .top) {
             VStack(alignment: .leading, spacing: 0) {
-            header
             categoryPicker
             if let pending = store.pendingClassification {
                 classificationBanner(count: pending.codes.count)
@@ -2506,30 +2507,6 @@ struct ActressGridView: View {
         // 头像图关了触摸（防溢出抢相邻格），整格加矩形
         // 热区：点头像/名字/部数任意处都进该女优页。
         .hitRect()
-    }
-
-    private var header: some View {
-        HStack(alignment: .center) {
-            // 标题小字纯文字无圆圈，只在底下加
-            // 磨砂底板；切换条在底板淡出下沿。
-            Text("演员")
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundStyle(.primary)
-                .chromeTextShadow()
-            Spacer()
-            GlassCircleButton(systemImage: showSearch
-                              ? "xmark" : "magnifyingglass",
-                              isSelected: showSearch) {
-                withAnimation(AppAnimation.fade) {
-                    showSearch.toggle()
-                    if !showSearch { searchText = "" }
-                }
-            }
-            .accessibilityLabel(showSearch ? "关闭搜索" : "搜索演员")
-        }
-        .background(alignment: .top) { AlbumTitleBackdrop() }
-        .padding(.horizontal, AppTheme.pagePadding)
-        .padding(.top, 8)
     }
 
     private var searchField: some View {

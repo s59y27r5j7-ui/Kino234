@@ -47,8 +47,11 @@ struct DetailView: View {
                         headerSection(
                             screenWidth: geometry.size.width * 0.54,
                             maxCoverHeight: max(
-                                geometry.size.height * 0.86, 240))
+                                geometry.size.height * 0.86, 240),
+                            topInset: geometry.safeAreaInsets.top)
                         contentSection
+                            .padding(.top,
+                                     geometry.safeAreaInsets.top + 60)
                             .frame(width: geometry.size.width * 0.46)
                     }
                     .frame(width: geometry.size.width)
@@ -57,7 +60,8 @@ struct DetailView: View {
                         headerSection(
                             screenWidth: geometry.size.width,
                             maxCoverHeight: max(
-                                geometry.size.height * 0.78, 240))
+                                geometry.size.height * 0.78, 240),
+                            topInset: geometry.safeAreaInsets.top)
                         contentSection
                     }
                     .frame(width: geometry.size.width)
@@ -126,14 +130,21 @@ struct DetailView: View {
     // MARK: 顶部全宽封面
 
     private func headerSection(screenWidth: CGFloat,
-                               maxCoverHeight: CGFloat) -> some View {
+                               maxCoverHeight: CGFloat,
+                               topInset: CGFloat) -> some View {
         // 高清原图 cover_url 做头图（thumb 小图放大不高清）。
-        // 封面在状态栏之下正常显示：宽度全宽全部显示，
-        // 高度按原图真实比例等比换算，完整清晰不拉伸不裁。
+        // 封面满宽完整显示（aspectFit 不裁切不拉伸，
+        // 正面/书脊/背面全露）：高度按原图真实比例
+        // 等比换算；竖版截帧封面高度封顶后在满宽框内
+        // 居中完整适配、两侧留页面底色，绝不裁边。
+        // 封面顶边让出状态栏 + 返回/三个点圆钮一行，
+        // 圆钮浮在封面上边两角上方，不压封面内容。
         let aspect = coverAspect ?? CoverLayout.releaseAspect
         let coverHeight = min(screenWidth / max(aspect, 0.1),
                               maxCoverHeight)
         return VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(width: screenWidth, height: topInset + 60)
             ZStack(alignment: .top) {
                 CachedImageView(
                     code: current.id,
