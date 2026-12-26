@@ -130,7 +130,7 @@ struct SplashView: View {
     @State private var gather: CGFloat = 0
     @State private var logoScale: CGFloat = 0.7
     @State private var contentOpacity: Double = 0
-    @State private var layerOpacity: Double = 1
+    @State private var layerOpacity: Double = 0
 
     /// 固定种子粒子：归一化坐标+半径，每次启动一致。
     private static let stars: [(x: CGFloat, y: CGFloat, r: CGFloat)] = {
@@ -139,7 +139,7 @@ struct SplashView: View {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
             return CGFloat((seed >> 33) % 10000) / 10000
         }
-        return (0..<110).map { _ in (next(), next(), 1 + next() * 2) }
+        return (0..<140).map { _ in (next(), next(), 1.8 + next() * 3) }
     }()
 
     var body: some View {
@@ -167,7 +167,7 @@ struct SplashView: View {
                                 x: x - r, y: y - r,
                                 width: r * 2, height: r * 2)),
                             with: .color(.white.opacity(
-                                0.9 * Double(1 - gather * 0.6))))
+                                Double(1 - gather * 0.35))))
                     }
                 }
                 .ignoresSafeArea()
@@ -221,22 +221,25 @@ struct SplashView: View {
             onFinished()
             return
         }
-        // 星光汇聚 0.65s，图标字标随之淡入放大。
-        withAnimation(.easeInOut(duration: 0.65)) {
+        // 粉色底板慢慢淡入，星光汇聚，图标字标随之淡入放大。
+        withAnimation(.easeInOut(duration: 0.45)) {
+            layerOpacity = 1
+        }
+        withAnimation(.easeInOut(duration: 0.85)) {
             gather = 1
         }
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        try? await Task.sleep(nanoseconds: 300_000_000)
         guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.45)) {
             logoScale = 1
             contentOpacity = 1
         }
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        try? await Task.sleep(nanoseconds: 550_000_000)
         guard !Task.isCancelled else { return }
-        withAnimation(.easeIn(duration: 0.3)) {
+        withAnimation(.easeInOut(duration: 0.55)) {
             layerOpacity = 0
         }
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try? await Task.sleep(nanoseconds: 550_000_000)
         guard !Task.isCancelled else { return }
         onFinished()
     }
