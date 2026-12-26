@@ -1,6 +1,6 @@
 # Noir
 
-当前版本：v2.5.5（build 255）
+当前版本：v2.5.6（build 256）
 
 Noir 是一款为 115 网盘打造的 iOS 媒体库软件。它把网盘里的影片整理成海报墙式的片库：自动刮削封面和影片资料，按女优、类型、格式分类，点开就能看详情、挂字幕、直接播放，并记住每部片的播放进度。界面跟随系统深色/浅色模式，iPhone、iPad、横屏、竖屏和分屏都能正常使用。
 
@@ -70,3 +70,31 @@ Noir 是一款为 115 网盘打造的 iOS 媒体库软件。它把网盘里的�
 - 跟随系统深色/浅色模式自动切换，标签页、多选栏、设置页全部同步适配。
 - iPhone 竖屏 3 列大胶囊标签，横屏和 iPad 自动增加列数；海报墙、详情页、设置页在大屏上铺满宽度，详情页横屏双栏显示。
 - 底部悬浮标签栏：媒体库、未归类、女优、网盘、设置，五大入口一目了然。
+
+## 开发与构建
+
+拿到源码包后，按下面步骤就能编出未签名 IPA，不需要改任何配置。
+
+环境：macOS、Xcode 15 或更新、XcodeGen、CocoaPods。最低系统 iOS 16。
+
+本地构建：
+
+1. 在源码根目录运行 `xcodegen generate`，生成 `MediaPlayer.xcodeproj`（源码包里故意不带工程文件）。
+2. 运行 `pod install`，生成 `MediaPlayer.xcworkspace`。Podfile 里没有第三方 Pod 依赖，它只是用来生成 workspace，不要删。
+3. 打开 `MediaPlayer.xcworkspace`（不要直接打开 `.xcodeproj`），Scheme 选 `MediaPlayer`。
+4. 无签名构建：`xcodebuild -workspace MediaPlayer.xcworkspace -scheme MediaPlayer -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO`。产物 `.app` 放进 `Payload/` 文件夹再压缩，就是未签名 IPA，AltStore 安装时会用你的账号签名。
+
+云端构建（二选一）：
+
+- GitHub Actions：把代码推到自己仓库的 `main` 分支会自动跑 `Build unsigned IPA`，也可以在 Actions 页手动触发。成功后在运行页下载 `MediaPlayer-unsigned-ipa`。
+- Codemagic：仓库根目录有 `codemagic.yaml`，在 Codemagic 里授权这个仓库后运行 `ios-unsigned` 即可。换账号或换构建服务时需要重新授权仓库，授权不会跟着代码走。
+
+注意事项：
+
+- 图标 `icon-1024.png` 不在源码包里，构建时由 `scripts/generate_icon.py` 自动生成，不要删 `Contents.json` 里对它的引用。
+- 播放内核 VLCKit 通过 Swift Package Manager 拉取 `videolan/vlckit` 的 master 分支，首次构建需要联网。如果将来 master 分支变动导致编译失败，在 `project.yml` 的 `packages.VLCKit` 里把 `branch: master` 改成某个能编过的 `revision` 或 `tag` 再编。
+- 改版本号要四处一起改：`project.yml` 里两处 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`、`AV115/Views/ContentView.swift` 里的 `versionText`、`AV115/Services/LibraryStore+Backup.swift` 里的 `appVersion`。
+- 不要改 Bundle ID `com.av115.app`：改了会变成另一个 App，旧版数据带不过去，也不能覆盖安装。
+- 不要改备份兼容名 `KinoBackup`、`.kinobackup`、`com.av115.kinobackup`：改了旧备份包就导入不了。
+- 不要改产品名 `MediaPlayer` 和模块名 `MediaLibraryApp`：模块名是为了避开系统 MediaPlayer 框架，改回去会冲突。
+- 升级安装用同签名覆盖安装，不要先删旧 App，删了本地片库数据就没了。重要数据先在 App 里导出备份包。

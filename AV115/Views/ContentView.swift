@@ -1124,7 +1124,7 @@ struct SettingsView: View {
             .padding(.horizontal, AppTheme.pagePadding)
             // 无标题无磨砂底板：卡片直接上移，状态栏
             // ~54 + 空隙，第一张卡不被压。
-            .padding(.top, 72)
+            .padding(.top, 72 + noirIPadTopExtra)
             .padding(.bottom, 120)
             // 全设备全宽适配（iPhone/iPad 横竖屏无黑边）；
             // 背景满幅，第一张卡在状态栏之下。
@@ -1596,7 +1596,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.5.5" }
+    static var versionText: String { "v2.5.6" }
 }
 
 // MARK: - 设置行组件

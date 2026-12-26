@@ -1,6 +1,13 @@
 import SwiftUI
 import UIKit
 
+/// iPad 顶部标签栏额外占高：iPad 横竖屏标签栏都在
+/// 顶部，悬浮顶栏/内容留白按 iPhone 算会压住首行；
+/// iPad 各根页顶部统一多留 48，iPhone 一像素不动。
+var noirIPadTopExtra: CGFloat {
+    UIDevice.current.userInterfaceIdiom == .pad ? 48 : 0
+}
+
 /// 媒体库首页：大标题 + 右上圆钮（搜索/排序/刷新），
 /// 最近观看大卡横滑、识别影片横滑海报（评分角标 + 番号标题）、
 /// 类型分类胶囊。女优分类在底部「女优」标签，只按主演女优。
@@ -48,7 +55,7 @@ struct LibraryView: View {
                                     screenWidth: geometry.size.width)
                                 genreSection(groups, screenWidth: geometry.size.width)
                             }
-                            .padding(.top, 120)
+                            .padding(.top, 120 + noirIPadTopExtra)
                             .padding(.bottom, 120)
                         }
                         .fullBleedScroll()
@@ -1786,7 +1793,7 @@ struct UncategorizedView: View {
                         ungroupedSection(ungrouped)
                     }
                 }
-                .padding(.top, 72)
+                .padding(.top, 72 + noirIPadTopExtra)
                 .padding(.bottom, 120)
             }
             .fullBleedScroll()
@@ -2618,7 +2625,7 @@ struct ActressGridView: View {
         // 顶边距 8 + Dock 式切换条 64 = 126；留白
         // 142 给切换条下面留 16 空隙，第一排头像
         // 完整露在切换条下面不被压。
-        var inset: CGFloat = 142
+        var inset: CGFloat = 142 + noirIPadTopExtra
         if store.pendingClassification != nil { inset += 68 }
         if store.isRefreshingActressInfo { inset += 42 }
         if store.isScraping, !store.progressText.isEmpty {

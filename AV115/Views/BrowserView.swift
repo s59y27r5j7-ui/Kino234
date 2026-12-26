@@ -267,7 +267,7 @@ struct BrowserView: View {
                             lineWidth: 0.5)
             }
             .padding(.horizontal, 12)
-            .padding(.top, cid == "0" ? 72 : 126)
+            .padding(.top, (cid == "0" ? 72 : 126) + noirIPadTopExtra)
             .padding(.bottom, 360)
         }
         .fullBleedScroll()
