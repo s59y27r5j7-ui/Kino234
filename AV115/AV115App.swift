@@ -143,7 +143,7 @@ struct SplashView: View {
             let h = expanded ? full.height + 2 : 37
             let r: CGFloat = expanded ? (isPad ? 18 : 55) : 18
             ZStack {
-                Color.black
+                Color(.systemBackground)
                 RoundedRectangle(cornerRadius: r, style: .continuous)
                     .fill(LinearGradient(
                         colors: [
@@ -154,7 +154,7 @@ struct SplashView: View {
                         endPoint: .bottomTrailing))
                     .frame(width: w, height: h)
                     .position(x: full.width / 2,
-                              y: expanded ? full.height / 2 : 30)
+                              y: expanded ? full.height / 2 : 32)
                 VStack(spacing: 18) {
                     logo
                         .scaleEffect(reduceMotion ? 1 : logoScale)
@@ -162,7 +162,7 @@ struct SplashView: View {
                     Text("Noir")
                         .font(.system(size: 34, weight: .bold,
                                       design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                 }
                 .opacity(contentOpacity)
                 .position(x: full.width / 2,
@@ -172,7 +172,6 @@ struct SplashView: View {
         .ignoresSafeArea()
         .opacity(layerOpacity)
         .allowsHitTesting(false)
-        .environment(\.colorScheme, .dark)
         .statusBarHidden(false)
         .persistentSystemOverlays(.automatic)
         .task {
