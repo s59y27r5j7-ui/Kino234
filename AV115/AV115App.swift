@@ -143,6 +143,7 @@ struct SplashView: View {
             let h = expanded ? full.height + 2 : 37
             let r: CGFloat = expanded ? (isPad ? 18 : 55) : 18
             ZStack {
+                Color.black
                 RoundedRectangle(cornerRadius: r, style: .continuous)
                     .fill(LinearGradient(
                         colors: [
@@ -204,12 +205,15 @@ struct SplashView: View {
             onFinished()
             return
         }
-        // 灵动岛弹簧展开铺满，图标模糊淡入变清晰。
-        withAnimation(.spring(response: 0.55,
-                              dampingFraction: 0.86)) {
+        // 先停在灵动岛尺寸，等系统打开动画过去，
+        // 再弹簧展开铺满，图标模糊淡入变清晰。
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.spring(response: 0.62,
+                              dampingFraction: 0.88)) {
             expanded = true
         }
-        try? await Task.sleep(nanoseconds: 220_000_000)
+        try? await Task.sleep(nanoseconds: 260_000_000)
         guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.45)) {
             logoScale = 1
