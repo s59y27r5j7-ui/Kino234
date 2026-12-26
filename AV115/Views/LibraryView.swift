@@ -467,6 +467,18 @@ struct PosterCell: View, Equatable {
                         RatingBadge(text: rating).padding(6)
                     }
                 }
+                .overlay(alignment: .topTrailing) {
+                    if entry.files.count > 1 {
+                        Text("\(entry.files.count) 文件")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(
+                                Color.orange.opacity(0.9)))
+                            .padding(6)
+                    }
+                }
                 .overlay(alignment: .topLeading) {
                     if entry.hasSubtitles {
                         Text("字幕")
@@ -585,12 +597,16 @@ struct TagCapsuleGrid: View {
                     EntryGridView(
                         title: group.value,
                         entries: group.entries,
+                        moveMode: group.value == "合并条目"
+                            ? .multiFileOnly : .none,
                         sortStorageKey: "format:\(group.value)")
                 } label: {
                     capsule(text: group.value,
                             count: group.entries.count,
                             kind: group.value == "MKV"
-                                ? .mkv : .iso)
+                                ? .mkv
+                                : group.value == "合并条目"
+                                    ? .merged : .iso)
                 }
                 .buttonStyle(PressScaleButtonStyle())
             }
@@ -610,7 +626,7 @@ struct TagCapsuleGrid: View {
         }
     }
 
-    private enum Kind { case mkv, iso, genre }
+    private enum Kind { case mkv, iso, merged, genre }
 
     private func capsule(text: String, count: Int,
                          kind: Kind) -> some View {
@@ -632,6 +648,13 @@ struct TagCapsuleGrid: View {
             foreground = dark
                 ? Color(red: 0.82, green: 0.55, blue: 1.0)
                 : Color(red: 0.54, green: 0.27, blue: 0.67)
+        case .merged:
+            background = dark
+                ? Color(red: 0.36, green: 0.20, blue: 0.04)
+                : Color(red: 1.0, green: 0.93, blue: 0.82)
+            foreground = dark
+                ? Color(red: 1.0, green: 0.65, blue: 0.25)
+                : Color(red: 0.85, green: 0.45, blue: 0)
         case .genre:
             // 浅色浅灰实底：首页与标签页底板都是纯白，
             // 白胶囊会隐形只剩文字飘着。
@@ -672,6 +695,8 @@ enum EntryGridMoveMode: Equatable {
     case none
     case toFolder
     case inFolder(String)
+    /// 合并条目分类：移出到只剩一个文件后立即消失。
+    case multiFileOnly
 }
 
 /// 完整网格页（区块「>」点进来）：三列小卡，可排序、长按播放/
@@ -770,6 +795,8 @@ struct EntryGridView: View {
                 return entry.uncategorizedFolderID == nil
             case .inFolder(let folderID):
                 return entry.uncategorizedFolderID == folderID
+            case .multiFileOnly:
+                return entry.files.count > 1
             }
         })
     }
@@ -786,9 +813,11 @@ struct EntryGridView: View {
     /// 底部普通 132（最后一排完整在 Dock 上方）、
     /// 多选 260（再让出多选栏，多选时同样不覆盖）。
     private var folderTopPadding: CGFloat {
-        guard case .inFolder = moveMode else { return 126 }
-        return store.batchFrameCoverProgressText == nil
-            ? 190 : 242
+        guard case .inFolder = moveMode else {
+            return 126 + noirIPadTopExtra
+        }
+        return (store.batchFrameCoverProgressText == nil
+            ? 190 : 242) + noirIPadTopExtra
     }
 
     var body: some View {

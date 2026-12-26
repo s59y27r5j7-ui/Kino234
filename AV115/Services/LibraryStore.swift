@@ -834,13 +834,18 @@ final class LibraryStore: ObservableObject {
         }
         var mkv: [LibraryEntry] = []
         var iso: [LibraryEntry] = []
+        var merged: [LibraryEntry] = []
         for entry in visibleEntries {
             let exts = Set(entry.files.map { $0.fileExtension })
             if exts.contains("mkv") { mkv.append(entry) }
             if exts.contains("iso") { iso.append(entry) }
+            // 合并条目：一条含多个网盘文件，移出到只剩
+            // 一个自动离开本分类，数量随 entriesVersion 同步。
+            if entry.files.count > 1 { merged.append(entry) }
         }
         let value = [(value: "MKV", entries: mkv),
-                     (value: "ISO", entries: iso)]
+                     (value: "ISO", entries: iso),
+                     (value: "合并条目", entries: merged)]
         cachedFormatGroups = (entriesVersion, value)
         return value
     }

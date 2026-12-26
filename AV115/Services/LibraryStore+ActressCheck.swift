@@ -506,6 +506,88 @@ extension LibraryStore {
         }
     }
 
+    /// 把合并条目里的所选网盘文件移出到未识别：
+    /// 每个文件单独一条未识别条目（文件名兜底元数据，
+    /// 不继承原影片封面/信息/归类），字幕随文件、
+    /// 播放进度随文件。原条目至少留一个文件，移出
+    /// 几个就少几个；副本算完一次性赋值落盘，数量
+    /// （合并条目分类/未识别/总数）随之同步。
+    @discardableResult
+    func moveFilesToUnrecognized(
+        entryID: String, fileIDs: [String]
+    ) throws -> Int {
+        guard !isBusyForActressCheck else {
+            throw ActressCheckError.busy
+        }
+        guard let sourceIndex = entries.firstIndex(
+            where: { $0.id == entryID }) else {
+            throw ActressCheckError.entryMissing
+        }
+        let selected = entries[sourceIndex].files.filter {
+            fileIDs.contains($0.id)
+        }
+        guard !selected.isEmpty,
+              selected.count < entries[sourceIndex].files.count
+        else {
+            throw ActressCheckError.fileMissing
+        }
+        var newEntries = entries
+        var newProgress = playbackProgressByCode
+        let selectedIDs = Set(selected.map { $0.id })
+        newEntries[sourceIndex].files.removeAll {
+            selectedIDs.contains($0.id)
+        }
+        if let preferred =
+            newEntries[sourceIndex].preferredPan115CoverFileID,
+           !newEntries[sourceIndex].files.contains(
+               where: { $0.id == preferred }) {
+            newEntries[sourceIndex].preferredPan115CoverFileID = nil
+        }
+        if let frame = newEntries[sourceIndex].frameCoverFileID,
+           !newEntries[sourceIndex].files.contains(
+               where: { $0.id == frame }) {
+            newEntries[sourceIndex].frameCoverFileID = nil
+        }
+        for file in selected {
+            let code = file.code ?? Self.filenameTitle(for: file)
+            var entry = LibraryEntry(
+                entryID: "check-\(UUID().uuidString)",
+                code: code, files: [file],
+                metadata: nil, state: .pending)
+            entry.metadata = MovieMetadata(
+                code: code,
+                title: Self.filenameTitle(for: file),
+                coverURL: file.thumbURL,
+                thumbURL: nil, actresses: [],
+                releaseDate: nil, duration: nil, maker: nil,
+                series: nil, tags: [], rating: nil,
+                detailURL: nil, scrapedAt: Date(),
+                source: MovieMetadata.filenameFallbackSource,
+                coverReferer: nil, leadActressAvatarURL: nil,
+                actressInfoVersion: 1)
+            entry.state = .success
+            entry.isCheckExtracted = true
+            newEntries.append(entry)
+            if let progress = newProgress[entryID],
+               progress.fileID == file.id
+                || (progress.fileID.isEmpty
+                    && progress.fileName == file.name),
+               newProgress[entry.id] == nil {
+                var moved = progress
+                moved.code = entry.id
+                newProgress[entry.id] = moved
+            }
+        }
+        newEntries.sort {
+            $0.code != $1.code ? $0.code < $1.code
+                : $0.id < $1.id
+        }
+        entries = newEntries
+        playbackProgressByCode = newProgress
+        saveCache()
+        return selected.count
+    }
+
     /// 把当前条目（或未识别文件）里的一个视频文件合并
     /// 到已有影片：文件与字幕移过去，目标影片的元数据/
     /// 封面/归类/文件夹不动；目标已有同一文件则只从

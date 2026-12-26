@@ -12,6 +12,12 @@ struct DetailView: View {
     @State private var showMatchEdit = false
     @State private var showCoverPreview = false
     @State private var showDeleteConfirm = false
+    /// 合并条目移出：勾选的网盘文件 id（多选），
+    /// 待二次确认移出的文件（单选/多选共用）。
+    @State private var selectedFileIDs: Set<String> = []
+    @State private var pendingMoveFiles: [VideoFile] = []
+    @State private var showMoveConfirm = false
+    @State private var moveMessage: String?
     @State private var coverErrorMessage: String?
     @State private var isSettingCover = false
     /// 从 115 读取生成封面中 / 结果反馈（成功或失败原因）。
@@ -105,6 +111,26 @@ struct DetailView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("只删除媒体库导入记录，不会删除 115 网盘源文件。")
+        }
+        .confirmationDialog(
+            "移出到未识别？",
+            isPresented: $showMoveConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("移出") { performMoveOut() }
+            Button("取消", role: .cancel) {
+                pendingMoveFiles = []
+            }
+        } message: {
+            Text(moveConfirmMessage)
+        }
+        .alert("提示", isPresented: Binding(
+            get: { moveMessage != nil },
+            set: { if !$0 { moveMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { moveMessage = nil }
+        } message: {
+            Text(moveMessage ?? "")
         }
         .alert("主封面设置失败", isPresented: Binding(
             get: { coverErrorMessage != nil },
@@ -670,41 +696,124 @@ struct DetailView: View {
                     fileRow(file)
                 }
             }
+            if current.files.count > 1,
+               !selectedFileIDs.isEmpty {
+                HStack(spacing: 12) {
+                    Text("已选 \(selectedFileIDs.count) 个")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Button("移出所选到未识别") {
+                        requestMoveOut(current.files.filter {
+                            selectedFileIDs.contains($0.id)
+                        })
+                    }
+                    .buttonStyle(GlassCapsuleButtonStyle(
+                        kind: .normal, compact: true))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .surfaceCard()
+            }
+        }
+    }
+
+    private var moveConfirmMessage: String {
+        let names = pendingMoveFiles.map { $0.name }
+            .joined(separator: "\n")
+        return names
+            + "\n移出后原影片少 \(pendingMoveFiles.count) 个文件，"
+            + "移出的每个文件单独一条进未识别，"
+            + "再重新匹配封面和信息。"
+    }
+
+    private func requestMoveOut(_ files: [VideoFile]) {
+        guard !files.isEmpty else { return }
+        guard files.count < current.files.count else {
+            moveMessage = "至少留一个文件在原影片里，不能全移出。"
+            return
+        }
+        pendingMoveFiles = files
+        showMoveConfirm = true
+    }
+
+    private func performMoveOut() {
+        let files = pendingMoveFiles
+        pendingMoveFiles = []
+        do {
+            try store.moveFilesToUnrecognized(
+                entryID: current.id,
+                fileIDs: files.map { $0.id })
+            selectedFileIDs.subtract(files.map { $0.id })
+        } catch {
+            moveMessage = "移出失败：\(error.localizedDescription)"
         }
     }
 
     private func fileRow(_ file: VideoFile) -> some View {
-        Button {
-            playbackRequest = PlaybackRequest(code: current.id, file: file)
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 12) {
-                    Image(systemName: "play.circle.fill")
+        HStack(spacing: 10) {
+            if current.files.count > 1 {
+                Button {
+                    if selectedFileIDs.contains(file.id) {
+                        selectedFileIDs.remove(file.id)
+                    } else {
+                        selectedFileIDs.insert(file.id)
+                    }
+                } label: {
+                    Image(systemName: selectedFileIDs
+                        .contains(file.id)
+                        ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(Color.accentColor)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(file.name)
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Text(file.isPlayableByAVPlayer
-                             ? "原画直连播放"
-                             : ".\(file.fileExtension) · VLC 内核原画播放")
-                            .font(.caption2)
+                        .foregroundStyle(selectedFileIDs
+                            .contains(file.id)
+                            ? Color.orange : Color.secondary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(selectedFileIDs.contains(file.id)
+                    ? "取消选择" : "选择此文件")
+            }
+            Button {
+                playbackRequest = PlaybackRequest(
+                    code: current.id, file: file)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(file.name)
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Text(file.isPlayableByAVPlayer
+                                 ? "原画直连播放"
+                                 : ".\(file.fileExtension) · VLC 内核原画播放")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Text(file.sizeText)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 8)
-                    Text(file.sizeText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    subtitleRows(file)
                 }
-                subtitleRows(file)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(GlassRowButtonStyle())
+            if current.files.count > 1 {
+                Button("移出") {
+                    requestMoveOut([file])
+                }
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .normal, compact: true))
+            }
         }
-        .buttonStyle(GlassRowButtonStyle())
     }
 
     /// 网盘文件行下显示字幕原文件名：导入时同名匹配到的
