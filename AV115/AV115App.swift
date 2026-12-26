@@ -130,7 +130,7 @@ struct SplashView: View {
     @State private var gather: CGFloat = 0
     @State private var logoScale: CGFloat = 0.7
     @State private var contentOpacity: Double = 0
-    @State private var layerOpacity: Double = 0
+    @State private var layerOpacity: Double = 1
 
     /// 固定种子粒子：归一化坐标+半径，每次启动一致。
     private static let stars: [(x: CGFloat, y: CGFloat, r: CGFloat)] = {
@@ -221,10 +221,7 @@ struct SplashView: View {
             onFinished()
             return
         }
-        // 粉色底板慢慢淡入，星光汇聚，图标字标随之淡入放大。
-        withAnimation(.easeInOut(duration: 0.45)) {
-            layerOpacity = 1
-        }
+        // 底板实心不透明，星光汇聚，图标字标随之淡入放大。
         withAnimation(.easeInOut(duration: 0.85)) {
             gather = 1
         }
