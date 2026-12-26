@@ -116,21 +116,31 @@ struct RootContainerView: View {
     }
 }
 
-/// 开屏动画：Noir 紫→品红对角渐变满幅底，App 图标
-/// （104pt、圆角 23）+「Noir」白色字标居中。样式
-/// 不变，只改动法：图标 scale 0.92→1.0 淡入，四个
-/// 字母逐个上浮淡入（间隔 0.07s），停留后整层淡出，
-/// 总时长约 0.9s。只动 transform/opacity，不吃触摸、
-/// 不挡主界面加载；减弱动态效果时只淡入淡出。
+/// 开屏动画 O「星光汇聚成图标」：紫→品红对角渐变
+/// 满幅底不变，白色星光粒子从全屏四散处汇聚到中央
+/// 图标位置，真实 App 图标随汇聚淡入放大，「Noir」
+/// 整词字标在下方淡入（不逐字），停留后整层淡出，
+/// 总时长约 1.0s。粒子位置固定种子、每次一致；
+/// Canvas 轻量绘制，不吃触摸、不挡主界面加载；
+/// 减弱动态效果时只淡入淡出、无粒子。
 struct SplashView: View {
     let onFinished: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var logoScale: CGFloat = 0.92
+    @State private var gather: CGFloat = 0
+    @State private var logoScale: CGFloat = 0.7
     @State private var contentOpacity: Double = 0
     @State private var layerOpacity: Double = 1
-    /// 四个字母逐个浮现的可见状态。
-    @State private var letterShown = [false, false, false, false]
+
+    /// 固定种子粒子：归一化坐标+半径，每次启动一致。
+    private static let stars: [(x: CGFloat, y: CGFloat, r: CGFloat)] = {
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func next() -> CGFloat {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return CGFloat((seed >> 33) % 10000) / 10000
+        }
+        return (0..<110).map { _ in (next(), next(), 1 + next() * 2) }
+    }()
 
     var body: some View {
         ZStack {
@@ -142,27 +152,35 @@ struct SplashView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing)
                 .ignoresSafeArea()
+            if !reduceMotion {
+                Canvas { context, size in
+                    let center = CGPoint(x: size.width / 2,
+                                         y: size.height / 2 - 40)
+                    for star in Self.stars {
+                        let x = star.x * size.width * (1 - gather)
+                            + center.x * gather
+                        let y = star.y * size.height * (1 - gather)
+                            + center.y * gather
+                        let r = star.r * (1 - gather * 0.5)
+                        context.fill(
+                            Path(ellipseIn: CGRect(
+                                x: x - r, y: y - r,
+                                width: r * 2, height: r * 2)),
+                            with: .color(.white.opacity(
+                                0.9 * Double(1 - gather * 0.6))))
+                    }
+                }
+                .ignoresSafeArea()
+            }
             VStack(spacing: 18) {
                 logo
                     .scaleEffect(reduceMotion ? 1 : logoScale)
-                    .opacity(contentOpacity)
-                // 字标四字母逐个上浮淡入；减弱动态
-                // 效果时整词随 contentOpacity 一起淡入。
-                HStack(spacing: 0) {
-                    ForEach(Array("Noir".enumerated()),
-                            id: \.offset) { index, letter in
-                        Text(String(letter))
-                            .font(.system(size: 34, weight: .bold,
-                                          design: .rounded))
-                            .foregroundStyle(.white)
-                            .opacity(reduceMotion
-                                     ? contentOpacity
-                                     : (letterShown[index] ? 1 : 0))
-                            .offset(y: reduceMotion
-                                    || letterShown[index] ? 0 : 14)
-                    }
-                }
+                Text("Noir")
+                    .font(.system(size: 34, weight: .bold,
+                                  design: .rounded))
+                    .foregroundStyle(.white)
             }
+            .opacity(contentOpacity)
         }
         .opacity(layerOpacity)
         .allowsHitTesting(false)
@@ -190,7 +208,6 @@ struct SplashView: View {
 
     private func play() async {
         if reduceMotion {
-            // 减弱动态效果：只淡入、停留、淡出，无缩放。
             withAnimation(.easeOut(duration: 0.3)) {
                 contentOpacity = 1
             }
@@ -204,20 +221,17 @@ struct SplashView: View {
             onFinished()
             return
         }
-        withAnimation(.easeOut(duration: 0.35)) {
+        // 星光汇聚 0.65s，图标字标随之淡入放大。
+        withAnimation(.easeInOut(duration: 0.65)) {
+            gather = 1
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.45)) {
             logoScale = 1
             contentOpacity = 1
         }
-        // 字母逐个上浮淡入：间隔 0.07s，单个 0.3s，
-        // 最后一个约 0.51s 落定；总入场+停留约 0.6s。
-        for index in letterShown.indices {
-            withAnimation(.easeOut(duration: 0.3)) {
-                letterShown[index] = true
-            }
-            try? await Task.sleep(nanoseconds: 70_000_000)
-            guard !Task.isCancelled else { return }
-        }
-        try? await Task.sleep(nanoseconds: 320_000_000)
+        try? await Task.sleep(nanoseconds: 500_000_000)
         guard !Task.isCancelled else { return }
         withAnimation(.easeIn(duration: 0.3)) {
             layerOpacity = 0

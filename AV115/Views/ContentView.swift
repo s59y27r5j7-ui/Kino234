@@ -1618,7 +1618,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.6.2" }
+    static var versionText: String { "v2.6.3" }
 }
 
 // MARK: - 设置行组件
