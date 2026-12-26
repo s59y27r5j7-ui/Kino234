@@ -117,10 +117,11 @@ struct RootContainerView: View {
 }
 
 /// 开屏动画：Noir 紫→品红对角渐变满幅底，App 图标
-/// （104pt、圆角 23）+「Noir」白色字标居中，scale
-/// 0.92→1.0 伴随淡入（0.35s easeOut），停留约 0.25s，
-/// 整层淡出 0.3s，总时长约 0.9s。只动 transform/opacity，
-/// 不吃触摸、不挡主界面加载；减弱动态效果时只淡入淡出。
+/// （104pt、圆角 23）+「Noir」白色字标居中。样式
+/// 不变，只改动法：图标 scale 0.92→1.0 淡入，四个
+/// 字母逐个上浮淡入（间隔 0.07s），停留后整层淡出，
+/// 总时长约 0.9s。只动 transform/opacity，不吃触摸、
+/// 不挡主界面加载；减弱动态效果时只淡入淡出。
 struct SplashView: View {
     let onFinished: () -> Void
 
@@ -128,6 +129,8 @@ struct SplashView: View {
     @State private var logoScale: CGFloat = 0.92
     @State private var contentOpacity: Double = 0
     @State private var layerOpacity: Double = 1
+    /// 四个字母逐个浮现的可见状态。
+    @State private var letterShown = [false, false, false, false]
 
     var body: some View {
         ZStack {
@@ -141,13 +144,25 @@ struct SplashView: View {
                 .ignoresSafeArea()
             VStack(spacing: 18) {
                 logo
-                Text("Noir")
-                    .font(.system(size: 34, weight: .bold,
-                                  design: .rounded))
-                    .foregroundStyle(.white)
+                    .scaleEffect(reduceMotion ? 1 : logoScale)
+                    .opacity(contentOpacity)
+                // 字标四字母逐个上浮淡入；减弱动态
+                // 效果时整词随 contentOpacity 一起淡入。
+                HStack(spacing: 0) {
+                    ForEach(Array("Noir".enumerated()),
+                            id: \.offset) { index, letter in
+                        Text(String(letter))
+                            .font(.system(size: 34, weight: .bold,
+                                          design: .rounded))
+                            .foregroundStyle(.white)
+                            .opacity(reduceMotion
+                                     ? contentOpacity
+                                     : (letterShown[index] ? 1 : 0))
+                            .offset(y: reduceMotion
+                                    || letterShown[index] ? 0 : 14)
+                    }
+                }
             }
-            .scaleEffect(reduceMotion ? 1 : logoScale)
-            .opacity(contentOpacity)
         }
         .opacity(layerOpacity)
         .allowsHitTesting(false)
@@ -193,8 +208,16 @@ struct SplashView: View {
             logoScale = 1
             contentOpacity = 1
         }
-        // 入场 0.35s + 停留约 0.25s。
-        try? await Task.sleep(nanoseconds: 600_000_000)
+        // 字母逐个上浮淡入：间隔 0.07s，单个 0.3s，
+        // 最后一个约 0.51s 落定；总入场+停留约 0.6s。
+        for index in letterShown.indices {
+            withAnimation(.easeOut(duration: 0.3)) {
+                letterShown[index] = true
+            }
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            guard !Task.isCancelled else { return }
+        }
+        try? await Task.sleep(nanoseconds: 320_000_000)
         guard !Task.isCancelled else { return }
         withAnimation(.easeIn(duration: 0.3)) {
             layerOpacity = 0

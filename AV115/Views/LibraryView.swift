@@ -29,6 +29,10 @@ struct LibraryView: View {
     /// recognized 键不再使用，首页当前选择优先。
     @State private var sortOrder: LibrarySortOrder =
         LibrarySortOrder.persisted(key: "library-home")
+    /// 类型分类展开状态：默认收起只显示前 6 排
+    /// （iPad 全部 277 个胶囊下滑卡顿，用户手动
+    /// 展开才显示全部）；仅本次会话，重启回默认。
+    @State private var genreExpanded = false
 
     private var visible: [LibraryEntry] { store.visibleEntries }
 
@@ -425,12 +429,22 @@ struct LibraryView: View {
         _ groups: [(value: String, entries: [LibraryEntry])],
         screenWidth: CGFloat
     ) -> some View {
-        // 首页下滑即看全部标签，不再点进内页：
-        // 标题行无箭头、不可点，字号间距与
-        // SectionHeaderLink 一致。
+        // 标题行无箭头；右侧「展开/收起」手动切换：
+        // 默认收起只画前 6 排（iPad 全显下滑卡），
+        // 展开显示全部下滑到底，收起回 6 排。
         SectionHeader(title: "类型分类", count: groups.count)
             .padding(.vertical, 4)
             .padding(.bottom, 2)
+            .overlay(alignment: .trailing) {
+                Button(genreExpanded ? "收起" : "展开") {
+                    withAnimation(AppAnimation.standard) {
+                        genreExpanded.toggle()
+                    }
+                }
+                .buttonStyle(GlassCapsuleButtonStyle(
+                    kind: .selected, compact: true))
+                .padding(.trailing, AppTheme.pagePadding)
+            }
         if groups.isEmpty && store.formatGroups.allSatisfy(
             { $0.entries.isEmpty }) {
             Text("暂无类型数据，重新刮削后会按影片类型自动分类。")
@@ -439,12 +453,15 @@ struct LibraryView: View {
                 .padding(.horizontal, AppTheme.pagePadding)
         } else {
             // 标签大胶囊：MKV/ISO/合并条目置顶 +
-            // 全部类型标签，竖屏 3 列等大，名字数量
-            // 全显示；首页下滑到底看完，不截断。
-            ForEach(TagCapsuleGrid.rows(
+            // 类型标签，名字数量全显示。收起时只
+            // 渲染前 6 排，展开才全部下滑到底。
+            let allRows = TagCapsuleGrid.rows(
                 formatGroups: store.formatGroups,
                 genreGroups: groups,
-                screenWidth: screenWidth)) { row in
+                screenWidth: screenWidth)
+            ForEach(genreExpanded
+                    ? allRows
+                    : Array(allRows.prefix(6))) { row in
                 HStack(spacing: 10) {
                     ForEach(row.items) { item in
                         NavigationLink {
