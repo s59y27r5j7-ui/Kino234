@@ -145,6 +145,8 @@ final class LibraryStore: ObservableObject {
          videoNameSize: Set<String>, subtitlePC: Set<String>,
          subtitleFID: Set<String>, subtitleName: Set<String>)?
     private var cachedIdentified: (version: Int, value: [LibraryEntry])?
+    private var cachedSearchIndex:
+        (version: Int, value: [String: String])?
     private var cachedUncategorizedUngrouped:
         (version: Int, value: [LibraryEntry])?
     /// 网盘导入页跨目录累计勾选（进子文件夹勾选不丢失，导入后清空）。
@@ -178,6 +180,62 @@ final class LibraryStore: ObservableObject {
         }
         cachedEntryByCode = (entriesVersion, byCode)
         return byCode[code]
+    }
+
+    /// 搜索小写索引（条目 id -> 番号/标题/女优/类型
+    /// 拼串），按 entriesVersion 缓存：进 App 预缓冲
+    /// 时备好，搜索页直接用，不再打开搜索才现建。
+    /// 字段范围与此前 SearchView 内建索引完全一致。
+    func searchIndex() -> [String: String] {
+        if let cached = cachedSearchIndex,
+           cached.version == entriesVersion {
+            return cached.value
+        }
+        let visible = visibleEntries
+        var index: [String: String] = [:]
+        index.reserveCapacity(visible.count)
+        for entry in visible {
+            index[entry.id] = [
+                entry.code,
+                entry.displayTitle,
+                entry.effectiveLeadActress ?? "",
+                entry.effectiveCategoryActress ?? "",
+                entry.metadata?.tags.joined(separator: "\n") ?? ""
+            ].joined(separator: "\n").lowercased()
+        }
+        cachedSearchIndex = (entriesVersion, index)
+        return index
+    }
+
+    /// 进 App 预缓冲：启动后分步把各页重活（分组/
+    /// 列表/搜索索引）提前算好存进版本缓存，首屏
+    /// 滚动、切页、搜索直接拿现成的。无界面提示，
+    /// 不挡首帧（每步让出主线程），App 关闭不运行
+    /// （无后台模式）。缓存都按 entriesVersion 失效，
+    /// 数据一变自动重算，不会用到旧数；预热中途
+    /// 数据变化也无妨，后续访问按新版本重算。
+    func prewarmDerivedData() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await Task.yield()
+            _ = self.visibleEntries
+            await Task.yield()
+            _ = self.identifiedEntries
+            await Task.yield()
+            _ = self.continueWatching
+            await Task.yield()
+            _ = self.genreGroups
+            await Task.yield()
+            _ = self.formatGroups
+            await Task.yield()
+            _ = self.actressGroups
+            await Task.yield()
+            _ = self.uncategorizedUngroupedEntries
+            await Task.yield()
+            _ = self.searchIndex()
+            await Task.yield()
+            _ = self.entry(code: "")
+        }
     }
 
     /// 按身份键定位条目下标；找不到再按真番号兜底
@@ -2034,6 +2092,7 @@ final class LibraryStore: ObservableObject {
     init() {
         cookie = KeychainStore.load()
         loadCache()
+        prewarmDerivedData()
     }
 
     // MARK: - 登录

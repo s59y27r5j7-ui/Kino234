@@ -47,16 +47,24 @@ struct LibraryView: View {
                 } else {
                     GeometryReader { geometry in
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 30) {
+                            // 间距 10：类型胶囊行拍平进本
+                            // LazyVStack 只画可见行（嵌套
+                            // LazyVGrid 会把 277 个胶囊全
+                            // 实例化，下滑卡顿）；区块间原
+                            // 30 间距由各区块底部 20 补齐，
+                            // 视觉间距不变。
+                            LazyVStack(alignment: .leading, spacing: 10) {
                                 progressBanner
                                 if !watching.isEmpty {
                                     continueWatchingSection(
                                         watching,
                                         screenWidth: geometry.size.width)
+                                        .padding(.bottom, 20)
                                 }
                                 identifiedSection(
                                     identifiedEntries,
                                     screenWidth: geometry.size.width)
+                                    .padding(.bottom, 20)
                                 genreSection(groups, screenWidth: geometry.size.width)
                             }
                             .padding(.top, 120 + noirIPadTopExtra)
@@ -167,11 +175,13 @@ struct LibraryView: View {
             .surfaceCard()
             .padding(.horizontal, AppTheme.pagePadding)
             .transition(.opacity.combined(with: .move(edge: .top)))
+            .padding(.bottom, 20)
         } else if !store.progressText.isEmpty {
             Text(store.progressText)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, AppTheme.pagePadding)
+                .padding(.bottom, 20)
         }
     }
 
@@ -405,31 +415,63 @@ struct LibraryView: View {
 
     // MARK: 类型分类
 
+    /// 类型区拍平进首页 LazyVStack：标题 + 胶囊行
+    /// 都是 LazyVStack 直接子项，只画可见行。原先
+    /// VStack 里嵌 LazyVGrid，网格高度等于全部内容，
+    /// 277 个胶囊全实例化，下滑卡顿。行距 10 与
+    /// 原网格一致，标题下间距 12（行距 10 + 2）。
+    @ViewBuilder
     private func genreSection(
         _ groups: [(value: String, entries: [LibraryEntry])],
         screenWidth: CGFloat
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // 首页下滑即看全部标签，不再点进内页：
-            // 标题行无箭头、不可点，字号间距与
-            // SectionHeaderLink 一致。
-            SectionHeader(title: "类型分类", count: groups.count)
-                .padding(.vertical, 4)
-            if groups.isEmpty && store.formatGroups.allSatisfy(
-                { $0.entries.isEmpty }) {
-                Text("暂无类型数据，重新刮削后会按影片类型自动分类。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, AppTheme.pagePadding)
-            } else {
-                // 标签大胶囊：MKV/ISO/合并条目
-                // 置顶 + 全部类型标签，竖屏 3 列等大，名字数量
-                // 全显示；首页下滑到底看完，不截断。
-                TagCapsuleGrid(
-                    formatGroups: store.formatGroups,
-                    genreGroups: groups,
-                    screenWidth: screenWidth)
-                    .padding(.horizontal, AppTheme.pagePadding)
+        // 首页下滑即看全部标签，不再点进内页：
+        // 标题行无箭头、不可点，字号间距与
+        // SectionHeaderLink 一致。
+        SectionHeader(title: "类型分类", count: groups.count)
+            .padding(.vertical, 4)
+            .padding(.bottom, 2)
+        if groups.isEmpty && store.formatGroups.allSatisfy(
+            { $0.entries.isEmpty }) {
+            Text("暂无类型数据，重新刮削后会按影片类型自动分类。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, AppTheme.pagePadding)
+        } else {
+            // 标签大胶囊：MKV/ISO/合并条目置顶 +
+            // 全部类型标签，竖屏 3 列等大，名字数量
+            // 全显示；首页下滑到底看完，不截断。
+            ForEach(TagCapsuleGrid.rows(
+                formatGroups: store.formatGroups,
+                genreGroups: groups,
+                screenWidth: screenWidth)) { row in
+                HStack(spacing: 10) {
+                    ForEach(row.items) { item in
+                        NavigationLink {
+                            EntryGridView(
+                                title: item.value,
+                                entries: item.entries,
+                                moveMode: item.moveMode,
+                                sortStorageKey: item.sortKey)
+                        } label: {
+                            TagCapsuleView(
+                                text: item.value,
+                                count: item.entries.count,
+                                kind: item.kind)
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                    }
+                    // 末行不满列时补空位，胶囊宽度与
+                    // 上面各行一致，不被拉宽。
+                    if row.items.count < row.columnCount {
+                        ForEach(0..<(row.columnCount
+                                     - row.items.count),
+                                id: \.self) { _ in
+                            Color.clear.frame(height: 52)
+                        }
+                    }
+                }
+                .padding(.horizontal, AppTheme.pagePadding)
             }
         }
     }
@@ -574,7 +616,6 @@ struct TagListView: View {
 /// 浅灰、深色 #2C2C2E，与白/黑底板拉开对比；全部
 /// 颜色按系统深浅色切换，无毛玻璃。
 struct TagCapsuleGrid: View {
-    @Environment(\.colorScheme) private var colorScheme
     let formatGroups: [(value: String, entries: [LibraryEntry])]
     let genreGroups: [(value: String, entries: [LibraryEntry])]
     let screenWidth: CGFloat
@@ -592,46 +633,103 @@ struct TagCapsuleGrid: View {
               count: columnCount)
     }
 
+    /// 全部胶囊项（格式置顶 + 类型），首页拍平行与
+    /// 全部标签页网格共用同一份顺序/去向/样式。
+    static func items(
+        formatGroups: [(value: String, entries: [LibraryEntry])],
+        genreGroups: [(value: String, entries: [LibraryEntry])]
+    ) -> [TagCapsuleItem] {
+        formatGroups.map { group in
+            TagCapsuleItem(
+                value: group.value, entries: group.entries,
+                kind: group.value == "MKV" ? .mkv
+                    : group.value == "合并条目" ? .merged : .iso,
+                moveMode: group.value == "合并条目"
+                    ? .multiFileOnly : .none,
+                sortKey: "format:\(group.value)")
+        } + genreGroups.map { group in
+            TagCapsuleItem(
+                value: group.value, entries: group.entries,
+                kind: .genre, moveMode: .none,
+                sortKey: "genre:\(group.value)")
+        }
+    }
+
+    struct Row: Identifiable {
+        let id: Int
+        let items: [TagCapsuleItem]
+        let columnCount: Int
+    }
+
+    /// 按列数切行，供首页 LazyVStack 拍平只画可见行。
+    static func rows(
+        formatGroups: [(value: String, entries: [LibraryEntry])],
+        genreGroups: [(value: String, entries: [LibraryEntry])],
+        screenWidth: CGFloat
+    ) -> [Row] {
+        let columnCount: Int
+        if UIDevice.current.userInterfaceIdiom == .pad,
+           screenWidth >= 700 {
+            columnCount = 6
+        } else {
+            columnCount = screenWidth >= 600 ? 5 : 3
+        }
+        let all = items(formatGroups: formatGroups,
+                        genreGroups: genreGroups)
+        return stride(from: 0, to: all.count,
+                      by: columnCount).enumerated().map {
+            offset, start in
+            Row(id: offset,
+                items: Array(all[start..<min(
+                    start + columnCount, all.count)]),
+                columnCount: columnCount)
+        }
+    }
+
     var body: some View {
         LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(formatGroups, id: \.value) { group in
+            ForEach(Self.items(formatGroups: formatGroups,
+                               genreGroups: genreGroups)) { item in
                 NavigationLink {
                     EntryGridView(
-                        title: group.value,
-                        entries: group.entries,
-                        moveMode: group.value == "合并条目"
-                            ? .multiFileOnly : .none,
-                        sortStorageKey: "format:\(group.value)")
+                        title: item.value,
+                        entries: item.entries,
+                        moveMode: item.moveMode,
+                        sortStorageKey: item.sortKey)
                 } label: {
-                    capsule(text: group.value,
-                            count: group.entries.count,
-                            kind: group.value == "MKV"
-                                ? .mkv
-                                : group.value == "合并条目"
-                                    ? .merged : .iso)
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            ForEach(genreGroups, id: \.value) { group in
-                NavigationLink {
-                    EntryGridView(
-                        title: group.value,
-                        entries: group.entries,
-                        sortStorageKey: "genre:\(group.value)")
-                } label: {
-                    capsule(text: group.value,
-                            count: group.entries.count,
-                            kind: .genre)
+                    TagCapsuleView(
+                        text: item.value,
+                        count: item.entries.count,
+                        kind: item.kind)
                 }
                 .buttonStyle(PressScaleButtonStyle())
             }
         }
     }
+}
 
-    private enum Kind { case mkv, iso, merged, genre }
+/// 单个标签胶囊项：名字/条目/样式/去向。
+struct TagCapsuleItem: Identifiable {
+    let value: String
+    let entries: [LibraryEntry]
+    let kind: TagCapsuleView.Kind
+    let moveMode: EntryGridMoveMode
+    let sortKey: String
+    var id: String { sortKey }
+}
 
-    private func capsule(text: String, count: Int,
-                         kind: Kind) -> some View {
+/// 标签胶囊外观（等宽等高 52、圆角 26）：与改前
+/// TagCapsuleGrid.capsule 完全一致，只抽成独立
+/// 视图供首页拍平行复用。
+struct TagCapsuleView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let text: String
+    let count: Int
+    let kind: Kind
+
+    enum Kind { case mkv, iso, merged, genre }
+
+    var body: some View {
         let dark = colorScheme == .dark
         let background: Color
         let foreground: Color
@@ -2057,10 +2155,8 @@ struct SearchView: View {
     /// 筛选+排序+动画重排（库大时明显卡顿）。
     /// 输入停顿 250ms 后才算一次，结果与改前一致。
     @State private var results: [LibraryEntry] = []
-    /// 预建的小写搜索索引（条目 id -> 番号/标题/
-    /// 女优/类型拼串），片库变化时才重建。
-    @State private var searchIndex: [String: String] = [:]
-    @State private var indexedVersion = -1
+    // 搜索索引在 store 里按版本缓存、进 App 预缓冲
+    // 备好，本页直接取用（字段范围不变）。
 
     private var currentSortOrder: LibrarySortOrder {
         sharedSortOrder?.wrappedValue ?? fallbackSortOrder
@@ -2084,23 +2180,9 @@ struct SearchView: View {
             results = currentSortOrder.sorted(visibleEntries)
             return
         }
-        if indexedVersion != store.entriesVersion {
-            var index: [String: String] = [:]
-            index.reserveCapacity(visibleEntries.count)
-            for entry in visibleEntries {
-                index[entry.id] = [
-                    entry.code,
-                    entry.displayTitle,
-                    entry.effectiveLeadActress ?? "",
-                    entry.effectiveCategoryActress ?? "",
-                    entry.metadata?.tags.joined(separator: "\n") ?? ""
-                ].joined(separator: "\n").lowercased()
-            }
-            searchIndex = index
-            indexedVersion = store.entriesVersion
-        }
+        let index = store.searchIndex()
         results = currentSortOrder.sorted(visibleEntries.filter {
-            searchIndex[$0.id]?.contains(keyword) ?? false
+            index[$0.id]?.contains(keyword) ?? false
         })
     }
 
