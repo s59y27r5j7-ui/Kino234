@@ -82,7 +82,7 @@ extension LibraryStore {
             magic: KinoBackupManifest.magicValue,
             formatVersion: KinoBackupManifest.currentFormatVersion,
             exportedAt: Date(),
-            appVersion: "2.5.7",
+            appVersion: "2.5.8",
             entries: backupEntries,
             unrecognizedFiles: unrecognizedFiles,
             uncategorizedFolders: uncategorizedFolders,
@@ -401,14 +401,15 @@ extension LibraryStore {
         return (applied, restoredAvatars, skipped)
     }
 
-    /// 给一份条目副本补齐唯一 entryID（不写回本地库）：
-    /// 已有 entryID 保留，nil 的同番号第一条用
-    /// entryID=code（旧 id/封面键不变），同番号后续
-    /// 兄弟与重复 entryID 的后续条目派生确定性
+    /// 给一份条目副本补齐唯一 entryID（备份导出用；
+    /// 本地撞身份补号也复用同一套派生，本地身份与
+    /// 备份身份一致）：已有 entryID 保留，nil 的同番号
+    /// 第一条用 entryID=code（旧 id/封面键不变），同番号
+    /// 后续兄弟与重复 entryID 的后续条目派生确定性
     /// split 身份。组内按文件签名排序定谁保留原身份，
     /// 条目顺序变化不影响分配；文件不变则多次导出
     /// 派生 ID 稳定，重复导入按精确 ID 对上不重复建。
-    private static func entriesWithUniqueBackupIDs(
+    static func entriesWithUniqueBackupIDs(
         _ source: [LibraryEntry]
     ) -> [LibraryEntry] {
         let signatures = source.map {

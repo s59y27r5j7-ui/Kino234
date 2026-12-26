@@ -1164,9 +1164,14 @@ final class LibraryStore: ObservableObject {
         }
         var grouped: [String: [LibraryEntry]] = [:]
         for entry in visibleEntries {
+            // 同一条目同一标签只计一次：刮削标签里若有
+            // 重复项，不去重会把同一部数两遍、网格里
+            // 同一身份出现两次，格子变空、全选数量对不上。
+            var seenTags = Set<String>()
             for tag in entry.metadata?.tags ?? [] {
                 let name = tag.trimmingCharacters(in: .whitespaces)
-                guard !name.isEmpty else { continue }
+                guard !name.isEmpty,
+                      seenTags.insert(name).inserted else { continue }
                 grouped[name, default: []].append(entry)
             }
         }
@@ -3864,6 +3869,65 @@ final class LibraryStore: ObservableObject {
         unmatchedSubtitles = cache.unmatchedSubtitles ?? []
         actressProfiles = cache.actressProfiles ?? [:]
         migrateFailedToFilenameFallback()
+        normalizeDuplicateEntryIDs()
+    }
+
+    /// 旧拆分条目撞身份补号：同番号拆开的条目若
+    /// entryID 为 nil 或重复，id（entryID ?? code）会
+    /// 撞在一起，网格把两部认成一部——格子变空、
+    /// 全选数量少于总数。启动时用与备份完全相同的
+    /// 确定性派生给撞号的后续条目补唯一 entryID，
+    /// 本地身份与备份身份对齐，恢复不重复建。
+    /// 只动 id 真的变化的条目：封面缓存（原图/竖版/
+    /// 115 主封面/高清帧）与播放进度复制到新身份
+    /// 名下（目标已有则不覆盖，旧的留给保留原身份
+    /// 的那部）；条目总数、文件、元数据、文件夹、
+    /// 归类一概不动，不删不合并。
+    private func normalizeDuplicateEntryIDs() {
+        var seen = Set<String>()
+        var hasDuplicate = false
+        for entry in entries {
+            if !seen.insert(entry.id).inserted {
+                hasDuplicate = true
+                break
+            }
+        }
+        guard hasDuplicate else { return }
+        let normalized = Self.entriesWithUniqueBackupIDs(entries)
+        var updated = entries
+        var changed = false
+        for index in entries.indices {
+            let oldID = entries[index].id
+            let newID = normalized[index].id
+            guard newID != oldID else { continue }
+            updated[index].entryID = normalized[index].entryID
+            changed = true
+            // 封面缓存跟身份走：四种键都复制一份到新
+            // 身份名下，目标已有文件不覆盖（那是另一部
+            // 自己的封面）。高清帧只有本地一份，必须搬。
+            let keyPairs = [
+                (oldID, newID),
+                (CoverCache.thumbCacheKey(for: oldID),
+                 CoverCache.thumbCacheKey(for: newID)),
+                (CoverCache.pan115CacheKey(for: oldID),
+                 CoverCache.pan115CacheKey(for: newID)),
+                (CoverCache.frameCacheKey(for: oldID),
+                 CoverCache.frameCacheKey(for: newID)),
+            ]
+            for (sourceKey, targetKey) in keyPairs
+            where !CoverCache.shared.hasCachedFile(for: targetKey) {
+                CoverCache.shared.copy(from: sourceKey, to: targetKey)
+            }
+            // 播放进度复制一份到新身份（旧的保留，
+            // 保留原身份的那部进度不变）。
+            if playbackProgressByCode[newID] == nil,
+               let progress = playbackProgressByCode[oldID] {
+                playbackProgressByCode[newID] = progress
+            }
+        }
+        guard changed else { return }
+        entries = updated
+        saveCache()
     }
 
     /// 旧版本缓存（Documents/library-cache.json）迁移到持久目录。
