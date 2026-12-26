@@ -858,6 +858,11 @@ struct SettingsView: View {
     @AppStorage("scrapeSource") private var scrapeSource = "apiFirst"
     @AppStorage("followDeviceOrientationV2")
     private var followDeviceOrientation = true
+    /// 启动预加载开关（默认开）：开时打开 App 就
+    /// 提前备好列表与封面，关时滑到哪加载哪。
+    /// 拨动即时生效，方便开关各测一次。
+    @AppStorage(LibraryStore.startupPreloadKey)
+    private var startupPreloadEnabled = true
     /// 隐私与安全五开关：App 上锁默认关，
     /// 四个操作验证默认开。改任一开关先过面容/锁屏
     /// 密码验证，取消/失败开关原样不动。
@@ -1415,6 +1420,23 @@ struct SettingsView: View {
             title: "缓存管理", icon: "internaldrive.fill",
             iconColor: .pink,
             footer: "清理封面缓存只删封面图片，影片信息保留，封面下次打开按需重新下载（需开 VPN）；清理播放缓存只清播放进度与继续观看，不影响影片库。两个清理先二次确认，「隐私与安全」里对应验证开关打开时还需验证面容或锁屏密码。") {
+            HStack(spacing: 12) {
+                SettingsIcon(systemImage: "bolt.fill",
+                             color: .yellow)
+                Text("启动预加载")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Toggle("", isOn: $startupPreloadEnabled)
+                    .labelsHidden()
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+            .hitRect()
+            .onChange(of: startupPreloadEnabled) { enabled in
+                store.setStartupPreloadEnabled(enabled)
+            }
+            SettingsDivider()
             SettingsRow(
                 icon: "photo.stack", iconColor: .pink,
                 title: "封面缓存",
@@ -1596,7 +1618,7 @@ struct SettingsView: View {
 
 extension SettingsView {
     /// 关于页版本（2.0 全新 UI）。
-    static var versionText: String { "v2.6.0" }
+    static var versionText: String { "v2.6.1" }
 }
 
 // MARK: - 设置行组件

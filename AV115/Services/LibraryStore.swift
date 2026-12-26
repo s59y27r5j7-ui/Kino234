@@ -149,6 +149,9 @@ final class LibraryStore: ObservableObject {
         (version: Int, value: [String: String])?
     private var cachedUncategorizedUngrouped:
         (version: Int, value: [LibraryEntry])?
+    /// 启动预加载（设置开关，默认开）的封面预载任务；
+    /// 关开关时取消。只在 App 打开时跑，无后台模式。
+    private var coverPreloadTask: Task<Void, Never>?
     /// 网盘导入页跨目录累计勾选（进子文件夹勾选不丢失，导入后清空）。
     @Published var importSelection: [String: DriveItem] = [:]
 
@@ -214,9 +217,38 @@ final class LibraryStore: ObservableObject {
     /// （无后台模式）。缓存都按 entriesVersion 失效，
     /// 数据一变自动重算，不会用到旧数；预热中途
     /// 数据变化也无妨，后续访问按新版本重算。
+    /// 启动预加载开关（设置页同名开关，默认开）：
+    /// 开时每次启动预缓冲派生数据 + 封面，关时
+    /// 滑到哪加载哪。UserDefaults 持久化。
+    static let startupPreloadKey = "startupPreloadEnabled"
+
+    var startupPreloadEnabled: Bool {
+        UserDefaults.standard
+            .object(forKey: Self.startupPreloadKey) as? Bool ?? true
+    }
+
+    /// 设置页拨开关即时生效：开则立刻开始预加载，
+    /// 关则取消进行中的预载、清内存图缓存并恢复
+    /// 原缓存上限，方便开关各测一次对比。
+    func setStartupPreloadEnabled(_ enabled: Bool) {
+        UserDefaults.standard.set(
+            enabled, forKey: Self.startupPreloadKey)
+        CoverImageLoader.setPreloadEnabled(enabled)
+        if enabled {
+            prewarmDerivedData()
+        } else {
+            coverPreloadTask?.cancel()
+            coverPreloadTask = nil
+            CoverImageLoader.clearMemoryCache()
+        }
+    }
+
     func prewarmDerivedData() {
+        guard startupPreloadEnabled else { return }
+        CoverImageLoader.setPreloadEnabled(true)
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.startupPreloadEnabled
+            else { return }
             await Task.yield()
             _ = self.visibleEntries
             await Task.yield()
@@ -235,6 +267,134 @@ final class LibraryStore: ObservableObject {
             _ = self.searchIndex()
             await Task.yield()
             _ = self.entry(code: "")
+            guard self.startupPreloadEnabled else { return }
+            self.startCoverPreload()
+        }
+    }
+
+    /// 封面预载：只解码本地已有缓存文件进内存缓存
+    /// （格子读的同一份 CoverImageLoader 缓存），
+    /// 本地缺失的跳过、绝不为预载去联网下载。
+    /// 顺序：继续观看大卡 → 识别影片前排（首屏）
+    /// → 演员头像 → 识别影片其余 → 全库其余条目。
+    /// 分批 utility 优先级、批间让出，不挡首帧与
+    /// 操作；内存缓存有上限（160MB/1600 张），
+    /// 超出自动回收最旧的，不爆内存。关开关取消。
+    private func startCoverPreload() {
+        coverPreloadTask?.cancel()
+        struct Item {
+            let memoryKey: String
+            let cacheKey: String
+            let urlString: String?
+            let maxPixel: CGFloat
+            let crop: Bool
+        }
+        var items: [Item] = []
+        var seen: Set<String> = []
+        func add(_ item: Item) {
+            guard seen.insert(item.memoryKey).inserted
+            else { return }
+            items.append(item)
+        }
+        func posterItem(_ entry: LibraryEntry) -> Item {
+            Item(memoryKey: CoverImageLoader.coverMemoryKey(
+                    cacheKey: entry.posterCacheKey,
+                    urlString: entry.posterURL,
+                    maxPixelDimension: 420,
+                    revision: coverRevision,
+                    cropRightHalf:
+                        entry.posterNeedsRightHalfCrop),
+                 cacheKey: entry.posterCacheKey,
+                 urlString: entry.posterURL,
+                 maxPixel: 420,
+                 crop: entry.posterNeedsRightHalfCrop)
+        }
+        for item in continueWatching.prefix(12) {
+            let entry = item.entry
+            add(Item(memoryKey: CoverImageLoader.coverMemoryKey(
+                        cacheKey: entry.mainCoverCacheKey,
+                        urlString: entry.coverURL,
+                        maxPixelDimension: 1000,
+                        revision: coverRevision,
+                        cropRightHalf: false),
+                     cacheKey: entry.mainCoverCacheKey,
+                     urlString: entry.coverURL,
+                     maxPixel: 1000, crop: false))
+        }
+        let identified = identifiedEntries
+        for entry in identified.prefix(60) {
+            add(posterItem(entry))
+        }
+        for group in actressGroups {
+            let profile = actressProfile(for: group.value)
+            let avatarURL = group.entries
+                .first {
+                    $0.effectiveLeadActress == group.value
+                        && !($0.metadata?
+                            .leadActressAvatarURL ?? "")
+                            .isEmpty
+                }?.metadata?.leadActressAvatarURL
+                ?? group.entries
+                    .compactMap {
+                        $0.metadata?.leadActressAvatarURL
+                    }
+                    .first { !$0.isEmpty }
+            let customKey = profile?.customAvatarKey
+            let revision = Int(
+                profile?.updatedAt.timeIntervalSince1970 ?? 0)
+            let memoryKey = CoverImageLoader.avatarMemoryKey(
+                name: group.value, customAvatarKey: customKey,
+                avatarURL: avatarURL, revision: revision)
+            // 与头像格子一致：自定义头像优先（720px），
+            // 文件缺失才回退 JavDB 头像（360px）。
+            if let customKey,
+               CoverCache.shared.hasCachedFile(for: customKey) {
+                add(Item(memoryKey: memoryKey,
+                         cacheKey: customKey, urlString: nil,
+                         maxPixel: 720, crop: false))
+            } else {
+                add(Item(memoryKey: memoryKey,
+                         cacheKey: CoverCache.avatarCacheKey(
+                            for: group.value),
+                         urlString: avatarURL,
+                         maxPixel: 360, crop: false))
+            }
+        }
+        for entry in identified.dropFirst(60) {
+            add(posterItem(entry))
+        }
+        for entry in entries {
+            add(posterItem(entry))
+        }
+        let queue = items
+        coverPreloadTask = Task(priority: .utility) {
+            var index = 0
+            while index < queue.count {
+                if Task.isCancelled { return }
+                let batch = Array(
+                    queue[index..<min(index + 8, queue.count)])
+                index += batch.count
+                await withTaskGroup(of: Void.self) { group in
+                    for item in batch {
+                        group.addTask {
+                            // 本地没有缓存文件就跳过，
+                            // 预载不联网、不下载。
+                            guard CoverCache.shared
+                                .hasCachedFile(for: item.cacheKey)
+                            else { return }
+                            _ = await CoverImageLoader.load(
+                                memoryKey: item.memoryKey,
+                                cacheKey: item.cacheKey,
+                                urlString: item.urlString,
+                                maxPixelDimension: item.maxPixel,
+                                cropRightHalf: item.crop)
+                        }
+                    }
+                }
+                // 批间歇一下，把 CPU 让给滑动与操作。
+                try? await Task.sleep(
+                    nanoseconds: 30_000_000)
+            }
         }
     }
 
