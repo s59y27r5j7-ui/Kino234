@@ -82,7 +82,7 @@ extension LibraryStore {
             magic: KinoBackupManifest.magicValue,
             formatVersion: KinoBackupManifest.currentFormatVersion,
             exportedAt: Date(),
-            appVersion: "2.5.8",
+            appVersion: "2.5.9",
             entries: backupEntries,
             unrecognizedFiles: unrecognizedFiles,
             uncategorizedFolders: uncategorizedFolders,

@@ -410,9 +410,11 @@ struct LibraryView: View {
         screenWidth: CGFloat
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeaderLink(title: "类型分类", count: groups.count) {
-                TagListView(groups: groups)
-            }
+            // 首页下滑即看全部标签，不再点进内页：
+            // 标题行无箭头、不可点，字号间距与
+            // SectionHeaderLink 一致。
+            SectionHeader(title: "类型分类", count: groups.count)
+                .padding(.vertical, 4)
             if groups.isEmpty && store.formatGroups.allSatisfy(
                 { $0.entries.isEmpty }) {
                 Text("暂无类型数据，重新刮削后会按影片类型自动分类。")
@@ -420,12 +422,12 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, AppTheme.pagePadding)
             } else {
-                // 标签大胶囊：MKV/ISO
-                // 置顶 + 类型标签，竖屏 3 列等大，名字数量
-                // 全显示；首页共 24 个，全部在「类型分类」页。
+                // 标签大胶囊：MKV/ISO/合并条目
+                // 置顶 + 全部类型标签，竖屏 3 列等大，名字数量
+                // 全显示；首页下滑到底看完，不截断。
                 TagCapsuleGrid(
                     formatGroups: store.formatGroups,
-                    genreGroups: Array(groups.prefix(22)),
+                    genreGroups: groups,
                     screenWidth: screenWidth)
                     .padding(.horizontal, AppTheme.pagePadding)
             }
