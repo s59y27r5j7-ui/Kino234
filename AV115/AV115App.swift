@@ -116,77 +116,59 @@ struct RootContainerView: View {
     }
 }
 
-/// 开屏动画 O「星光汇聚成图标」：紫→品红对角渐变
-/// 满幅底不变，白色星光粒子从全屏四散处汇聚到中央
-/// 图标位置，真实 App 图标随汇聚淡入放大，「Noir」
-/// 整词字标在下方淡入（不逐字），停留后整层淡出，
-/// 总时长约 1.0s。粒子位置固定种子、每次一致；
-/// Canvas 轻量绘制，不吃触摸、不挡主界面加载；
-/// 减弱动态效果时只淡入淡出、无粒子。
+/// 开屏动画：灵动岛展开铺满全屏。渐变块从灵动岛
+/// 尺寸/位置/R角出发，弹簧展开到全屏（四角与屏幕
+/// R角对齐），真实 App 图标模糊淡入变清晰，
+/// 「Noir」字标随之出现，停留后整层淡出进首页。
+/// 总时长约 1.1s，不太慢也不太快；不吃触摸、
+/// 不挡主界面加载。iPad 无灵动岛，从顶部中央
+/// 同尺寸展开。减弱动态效果时只淡入淡出。
 struct SplashView: View {
     let onFinished: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var startDate = Date()
-    @State private var logoScale: CGFloat = 0.7
+    @State private var expanded = false
+    @State private var logoScale: CGFloat = 0.78
+    @State private var logoBlur: CGFloat = 10
     @State private var contentOpacity: Double = 0
     @State private var layerOpacity: Double = 1
 
-    /// 固定种子粒子：归一化坐标+半径，每次启动一致。
-    private static let stars: [(x: CGFloat, y: CGFloat, r: CGFloat)] = {
-        var seed: UInt64 = 0x9E3779B97F4A7C15
-        func next() -> CGFloat {
-            seed = seed &* 6364136223846793005 &+ 1442695040888963407
-            return CGFloat((seed >> 33) % 10000) / 10000
-        }
-        return (0..<140).map { _ in (next(), next(), 1.8 + next() * 3) }
-    }()
-
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.416, green: 0, blue: 0.957),
-                    Color(red: 1, green: 0.078, blue: 0.576)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing)
-                .ignoresSafeArea()
-            if !reduceMotion {
-                TimelineView(.animation) { timeline in
-                    Canvas { context, size in
-                        let elapsed = timeline.date.timeIntervalSince(startDate)
-                        let raw = min(1, max(0, elapsed / 0.85))
-                        let g = CGFloat(raw * raw * (3 - 2 * raw))
-                        let center = CGPoint(x: size.width / 2,
-                                             y: size.height / 2 - 40)
-                        for star in Self.stars {
-                            let x = star.x * size.width * (1 - g)
-                                + center.x * g
-                            let y = star.y * size.height * (1 - g)
-                                + center.y * g
-                            let r = star.r * (1 - g * 0.3)
-                            context.fill(
-                                Path(ellipseIn: CGRect(
-                                    x: x - r, y: y - r,
-                                    width: r * 2, height: r * 2)),
-                                with: .color(.white.opacity(
-                                    Double(1 - g * 0.25))))
-                        }
-                    }
+        GeometryReader { geo in
+            let full = geo.size
+            let isPad = UIDevice.current.userInterfaceIdiom == .pad
+            // 灵动岛尺寸约 126x37、R角约 18；屏幕R角
+            // iPhone 约 55、iPad 约 18，展开时插值对齐。
+            let w = expanded ? full.width + 2 : 126
+            let h = expanded ? full.height + 2 : 37
+            let r: CGFloat = expanded ? (isPad ? 18 : 55) : 18
+            ZStack {
+                RoundedRectangle(cornerRadius: r, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [
+                            Color(red: 0.416, green: 0, blue: 0.957),
+                            Color(red: 1, green: 0.078, blue: 0.576)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing))
+                    .frame(width: w, height: h)
+                    .position(x: full.width / 2,
+                              y: expanded ? full.height / 2 : 30)
+                VStack(spacing: 18) {
+                    logo
+                        .scaleEffect(reduceMotion ? 1 : logoScale)
+                        .blur(radius: reduceMotion ? 0 : logoBlur)
+                    Text("Noir")
+                        .font(.system(size: 34, weight: .bold,
+                                      design: .rounded))
+                        .foregroundStyle(.white)
                 }
-                .ignoresSafeArea()
+                .opacity(contentOpacity)
+                .position(x: full.width / 2,
+                          y: full.height / 2 - 30)
             }
-            VStack(spacing: 18) {
-                logo
-                    .scaleEffect(reduceMotion ? 1 : logoScale)
-                Text("Noir")
-                    .font(.system(size: 34, weight: .bold,
-                                  design: .rounded))
-                    .foregroundStyle(.white)
-            }
-            .opacity(contentOpacity)
         }
+        .ignoresSafeArea()
         .opacity(layerOpacity)
         .allowsHitTesting(false)
         .environment(\.colorScheme, .dark)
@@ -197,11 +179,6 @@ struct SplashView: View {
         }
     }
 
-    /// 真实 App 图标图：SplashIcon.imageset 的
-    /// icon-1024.png 由 scripts/generate_icon.py 与桌面
-    /// 图标同一脚本、同一图构建时生成（见 project.yml
-    /// preBuildScripts）。图标原图是满幅方图，按系统
-    /// 图标圆角裁切显示。
     private var logo: some View {
         Image("SplashIcon")
             .resizable()
@@ -213,32 +190,38 @@ struct SplashView: View {
 
     private func play() async {
         if reduceMotion {
+            expanded = true
             withAnimation(.easeOut(duration: 0.3)) {
                 contentOpacity = 1
             }
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.3)) {
+            withAnimation(.easeInOut(duration: 0.35)) {
                 layerOpacity = 0
             }
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
             onFinished()
             return
         }
-        // 底板实心不透明，星光汇聚，图标字标随之淡入放大。
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        // 灵动岛弹簧展开铺满，图标模糊淡入变清晰。
+        withAnimation(.spring(response: 0.55,
+                              dampingFraction: 0.86)) {
+            expanded = true
+        }
+        try? await Task.sleep(nanoseconds: 220_000_000)
         guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.45)) {
             logoScale = 1
+            logoBlur = 0
             contentOpacity = 1
         }
-        try? await Task.sleep(nanoseconds: 550_000_000)
+        try? await Task.sleep(nanoseconds: 520_000_000)
         guard !Task.isCancelled else { return }
-        withAnimation(.easeInOut(duration: 0.55)) {
+        withAnimation(.easeInOut(duration: 0.38)) {
             layerOpacity = 0
         }
-        try? await Task.sleep(nanoseconds: 550_000_000)
+        try? await Task.sleep(nanoseconds: 380_000_000)
         guard !Task.isCancelled else { return }
         onFinished()
     }
