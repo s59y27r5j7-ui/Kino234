@@ -4,8 +4,12 @@ import UIKit
 /// iPad 顶部标签栏额外占高：iPad 横竖屏标签栏都在
 /// 顶部，悬浮顶栏/内容留白按 iPhone 算会压住首行；
 /// iPad 各根页顶部统一多留 48，iPhone 一像素不动。
+var noirIsPad: Bool {
+    UIDevice.current.userInterfaceIdiom == .pad
+}
+
 var noirIPadTopExtra: CGFloat {
-    UIDevice.current.userInterfaceIdiom == .pad ? 48 : 0
+    noirIsPad ? 48 : 0
 }
 
 /// 媒体库首页：大标题 + 右上圆钮（搜索/排序/刷新），
@@ -2110,8 +2114,11 @@ struct SearchView: View {
                 }
             }
             .fullBleedScroll()
-            // 不给结果网格加动画：每次搜索都动画重排
-            // 几千格是卡顿来源之一，结果直接换。
+            // iPad 不给结果网格加动画：每次搜索都动画
+            // 重排几千格是卡顿/重影来源，结果直接换；
+            // iPhone 保持原动画不变。
+            .animation(noirIsPad ? nil : AppAnimation.standard,
+                       value: results.map { $0.id })
             VStack(spacing: 0) {
             PageTopBar(title: "搜索",
                        subtitle: "\(results.count) 部")
@@ -2154,7 +2161,8 @@ struct SearchView: View {
         // 打字防抖：停顿 250ms 才搜一次，连续输入
         // 不反复全库筛选；清空立即恢复全部。
         .task(id: searchText) {
-            if searchText.isEmpty {
+            // iPhone 现在不卡，保持打字即搜；iPad 才防抖。
+            if searchText.isEmpty || !noirIsPad {
                 computeResults()
                 return
             }
