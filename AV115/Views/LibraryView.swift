@@ -2018,6 +2018,14 @@ struct SearchView: View {
     @State private var searchText = ""
     @State private var fallbackSortOrder: LibrarySortOrder =
         LibrarySortOrder.persisted(key: "library-home")
+    /// 搜索结果缓存：打字时不再每敲一个字就全库
+    /// 筛选+排序+动画重排（库大时明显卡顿）。
+    /// 输入停顿 250ms 后才算一次，结果与改前一致。
+    @State private var results: [LibraryEntry] = []
+    /// 预建的小写搜索索引（条目 id -> 番号/标题/
+    /// 女优/类型拼串），片库变化时才重建。
+    @State private var searchIndex: [String: String] = [:]
+    @State private var indexedVersion = -1
 
     private var currentSortOrder: LibrarySortOrder {
         sharedSortOrder?.wrappedValue ?? fallbackSortOrder
@@ -2029,22 +2037,35 @@ struct SearchView: View {
             regularWidth: horizontalSizeClass == .regular)
     }
 
-    private var filtered: [LibraryEntry] {
-        let keyword = searchText.trimmingCharacters(in: .whitespaces)
+    /// 按当前关键词算一次结果：范围与改前一致
+    /// （番号/标题/主演/归类女优/类型），只是走
+    /// 预建小写索引，不再逐条逐字段做本地化匹配。
+    private func computeResults() {
+        let keyword = searchText
+            .trimmingCharacters(in: .whitespaces)
+            .lowercased()
         let visibleEntries = store.visibleEntries
         guard !keyword.isEmpty else {
-            return currentSortOrder.sorted(visibleEntries)
+            results = currentSortOrder.sorted(visibleEntries)
+            return
         }
-        return currentSortOrder.sorted(visibleEntries.filter { entry in
-            entry.code.localizedCaseInsensitiveContains(keyword)
-                || entry.displayTitle.localizedCaseInsensitiveContains(keyword)
-                || (entry.effectiveLeadActress?
-                    .localizedCaseInsensitiveContains(keyword) ?? false)
-                || (entry.effectiveCategoryActress?
-                    .localizedCaseInsensitiveContains(keyword) ?? false)
-                || (entry.metadata?.tags.contains {
-                    $0.localizedCaseInsensitiveContains(keyword)
-                } ?? false)
+        if indexedVersion != store.entriesVersion {
+            var index: [String: String] = [:]
+            index.reserveCapacity(visibleEntries.count)
+            for entry in visibleEntries {
+                index[entry.id] = [
+                    entry.code,
+                    entry.displayTitle,
+                    entry.effectiveLeadActress ?? "",
+                    entry.effectiveCategoryActress ?? "",
+                    entry.metadata?.tags.joined(separator: "\n") ?? ""
+                ].joined(separator: "\n").lowercased()
+            }
+            searchIndex = index
+            indexedVersion = store.entriesVersion
+        }
+        results = currentSortOrder.sorted(visibleEntries.filter {
+            searchIndex[$0.id]?.contains(keyword) ?? false
         })
     }
 
@@ -2060,15 +2081,14 @@ struct SearchView: View {
     }
 
     private var content: some View {
-        let results = filtered
-        return ZStack(alignment: .top) {
+        ZStack(alignment: .top) {
             ScrollView {
                 if results.isEmpty {
                     EmptyStateView(
                         systemImage: "magnifyingglass",
                         title: "没有符合条件的影片",
                         message: "试试番号、标题或女优名字的一部分。")
-                        .padding(.top, 190)
+                        .padding(.top, 190 + noirIPadTopExtra)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(results) { entry in
@@ -2085,13 +2105,13 @@ struct SearchView: View {
                         }
                     }
                     .padding(.horizontal, AppTheme.pagePadding)
-                    .padding(.top, 182)
+                    .padding(.top, 182 + noirIPadTopExtra)
                     .padding(.bottom, 132)
                 }
             }
             .fullBleedScroll()
-            .animation(AppAnimation.standard,
-                       value: results.map { $0.id })
+            // 不给结果网格加动画：每次搜索都动画重排
+            // 几千格是卡顿来源之一，结果直接换。
             VStack(spacing: 0) {
             PageTopBar(title: "搜索",
                        subtitle: "\(results.count) 部")
@@ -2129,6 +2149,24 @@ struct SearchView: View {
                 fallbackSortOrder = LibrarySortOrder.persisted(
                     key: "library-home")
             }
+            computeResults()
+        }
+        // 打字防抖：停顿 250ms 才搜一次，连续输入
+        // 不反复全库筛选；清空立即恢复全部。
+        .task(id: searchText) {
+            if searchText.isEmpty {
+                computeResults()
+                return
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            computeResults()
+        }
+        .onChange(of: currentSortOrder) { _ in
+            computeResults()
+        }
+        .onChange(of: store.entriesVersion) { _ in
+            computeResults()
         }
     }
 }
