@@ -127,7 +127,7 @@ struct SplashView: View {
     let onFinished: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var gather: CGFloat = 0
+    @State private var startDate = Date()
     @State private var logoScale: CGFloat = 0.7
     @State private var contentOpacity: Double = 0
     @State private var layerOpacity: Double = 1
@@ -153,21 +153,26 @@ struct SplashView: View {
                 endPoint: .bottomTrailing)
                 .ignoresSafeArea()
             if !reduceMotion {
-                Canvas { context, size in
-                    let center = CGPoint(x: size.width / 2,
-                                         y: size.height / 2 - 40)
-                    for star in Self.stars {
-                        let x = star.x * size.width * (1 - gather)
-                            + center.x * gather
-                        let y = star.y * size.height * (1 - gather)
-                            + center.y * gather
-                        let r = star.r * (1 - gather * 0.5)
-                        context.fill(
-                            Path(ellipseIn: CGRect(
-                                x: x - r, y: y - r,
-                                width: r * 2, height: r * 2)),
-                            with: .color(.white.opacity(
-                                Double(1 - gather * 0.35))))
+                TimelineView(.animation) { timeline in
+                    Canvas { context, size in
+                        let elapsed = timeline.date.timeIntervalSince(startDate)
+                        let raw = min(1, max(0, elapsed / 0.85))
+                        let g = CGFloat(raw * raw * (3 - 2 * raw))
+                        let center = CGPoint(x: size.width / 2,
+                                             y: size.height / 2 - 40)
+                        for star in Self.stars {
+                            let x = star.x * size.width * (1 - g)
+                                + center.x * g
+                            let y = star.y * size.height * (1 - g)
+                                + center.y * g
+                            let r = star.r * (1 - g * 0.3)
+                            context.fill(
+                                Path(ellipseIn: CGRect(
+                                    x: x - r, y: y - r,
+                                    width: r * 2, height: r * 2)),
+                                with: .color(.white.opacity(
+                                    Double(1 - g * 0.25))))
+                        }
                     }
                 }
                 .ignoresSafeArea()
@@ -222,9 +227,6 @@ struct SplashView: View {
             return
         }
         // 底板实心不透明，星光汇聚，图标字标随之淡入放大。
-        withAnimation(.easeInOut(duration: 0.85)) {
-            gather = 1
-        }
         try? await Task.sleep(nanoseconds: 300_000_000)
         guard !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.45)) {
